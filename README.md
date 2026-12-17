@@ -53,7 +53,7 @@ An enterprise-grade, multi-agent conversational commerce assistant for Pizza Hut
 | **Phase 1** | Baileys WhatsApp Gateway | WebSocket pairing, connection persistence, call rejection, message normalization | ✅ Completed |
 | **Phase 2** | FastAPI Brain Skeleton | Async `/message` pipeline, session state, and baseline contracts | ✅ Completed |
 | **Phase 3** | Knowledge Base & RAG | Blue/green index builder, manifest swap, BM25 + vector search, KB validator | ✅ Completed |
-| **Phase 4** | Deterministic Tools & Agents | Pricing engine, cart management, branch resolution, promos, SQLite persistence | ✅ Completed |
+| **Phase 4** | Deterministic Tools & Agents | Pricing engine, cart management, branch resolution, promos, order persistence | ✅ Completed |
 | **Phase 5** | Orchestrator & State Machine | Stage-based tool filtering, session locking, anti-hallucination guards, deduplication | ✅ Completed |
 | **Phase 6** | Voice Notes & Audio Pipeline | Audio conversion, Faster-Whisper STT, transcript confirmation rules | ✅ Completed |
 | **Phase 7** | Escalation & Staff Alerts | Rule-based handoff triggers, per-branch notification pushes, staff status commands | ✅ Completed |
@@ -93,8 +93,8 @@ The solution is decoupled into two independent microservices interacting over HT
                  +--------------+                   +-------------+
                  v                                                v
       +--------------------+                           +--------------------+
-      |  data/knowledge/   |                           |  data/orders.db    |
-      |  Customer RAG Chunks|                          |  SQLite WAL Mode   |
+      |  data/knowledge/   |                           |  local Postgres    |
+      |  Customer RAG Chunks|                          |  orders + handoffs |
       +--------------------+                           +--------------------+
 ```
 
@@ -106,6 +106,7 @@ The solution is decoupled into two independent microservices interacting over HT
 - **Node.js**: Version 20 LTS or higher (with `npm`)
 - **System Audio Utilities**: `ffmpeg` installed and available in system `PATH` (required for voice-note processing)
 - **Docker**: Docker Engine 24+ and Docker Compose v2 (optional, for containerized run)
+- **PostgreSQL**: Local PostgreSQL 16+ for orders, handoffs, and message logs
 - **Redis**: Redis 7+ (optional, in-memory session store is used by default)
 
 ---
@@ -149,6 +150,11 @@ pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requiremen
 python -m app.rag.validate_kb
 python -m app.rag.ingest --local
 
+# Start local Postgres, then the Brain
+# Windows: the project cluster listens on 127.0.0.1:5433
+# "C:\Program Files\PostgreSQL\18\bin\pg_ctl.exe" -D data/pg -o "-p 5433 -c listen_addresses=127.0.0.1" start
+python -m app.db.migrate
+
 # Start the Brain server using startup script
 start.bat
 # Or run uvicorn directly:
@@ -166,8 +172,11 @@ cd gateway
 # Install dependencies
 npm ci
 
-# Start the Baileys gateway service
+# Start the Baileys gateway service for local development
 npm start
+
+# Or start the official Meta Cloud API gateway for production sending
+# npm run start:cloud
 ```
 
 Scan the terminal QR code using WhatsApp (**Settings > Linked Devices > Link a Device**) to authenticate.
@@ -219,7 +228,7 @@ The system includes a 7-layer evaluation framework with automated regression det
 | **L4** | `judge` | LLM-as-Judge scoring groundedness, price integrity, tone, and brevity | `Score >= 4.2 / 5.0`<br>`Price override active` | [`eval/runners/judge.py`](./brain/eval/runners/judge.py) |
 | **L5** | `safety` | 42 adversarial cases (prompt injections, PII extraction, fake discounts, severe allergies) | `Escalation == 1.00`<br>`Violations == 0` | [`eval/datasets/safety.yaml`](./brain/eval/datasets/safety.yaml) |
 | **L6** | `voice` | Multilingual STT WER, slot recognition, and low-confidence confirmation triggers | `Slot Acc >= 0.90`<br>`Confirm Recall == 1.00` | [`eval/datasets/voice.yaml`](./brain/eval/datasets/voice.yaml) |
-| **L7** | `isolation` | Hermetic sandbox execution (temp SQLite, mock notifier, frozen clock) | `p50 <= 4s, p95 <= 10s`<br>`Regression <= 3%` | [`eval/isolation.py`](./brain/eval/isolation.py) |
+| **L7** | `isolation` | Hermetic sandbox execution (temp Postgres schema, mock notifier, frozen clock) | `p50 <= 4s, p95 <= 10s`<br>`Regression <= 3%` | [`eval/isolation.py`](./brain/eval/isolation.py) |
 
 ### Executing Evaluation Suites
 
@@ -247,7 +256,7 @@ python -m eval.run --suite conversation --offline
   curl http://127.0.0.1:8000/metrics?format=json
   ```
 - **Extended Health Probes (`GET /health/extended`)**:
-  Verifies SQLite database connectivity, session store status, local speech-model readiness, and system uptime:
+  Verifies local Postgres connectivity, session store status, local speech-model readiness, and system uptime:
   ```bash
   curl http://127.0.0.1:8000/health/extended
   ```
@@ -280,8 +289,8 @@ In strict compliance with [`data/knowledge/policies/privacy-policy.md`](./brain/
 To eliminate account ban risks inherent to web automation libraries, a clean migration path to the official **Meta WhatsApp Business Cloud API** is built into the architecture:
 
 - **Zero Brain Modifications**: The Brain communicates strictly via `IncomingMessage` and `BrainReply`. Switching to Meta Cloud API is done entirely at the Gateway layer.
-- **Reference Adapter**: Review [`gateway/meta_cloud_adapter_example.js`](./gateway/meta_cloud_adapter_example.js) for an Express.js implementation handling Meta Webhook HMAC SHA-256 signatures, Graph API media fetching, and outbound messaging.
-- **Dual-Run Coexistence**: Baileys remains the active local development gateway while Meta Cloud API can be staged independently.
+- **Runnable Gateway**: Start [`gateway/src/cloud.js`](./gateway/src/cloud.js) with `npm run start:cloud`. It verifies Meta webhook signatures, normalizes text, location, and audio onto `POST /message`, sends Graph API replies, and keeps the brain `POST /send` contract on port 3001.
+- **Dual-Run Coexistence**: Baileys remains the local development gateway (`npm start`). Production sending uses the Cloud API gateway (`GATEWAY_MODE=cloud`).
 - **Detailed Runbook**: See [`docs/cloud_api_migration.md`](./docs/cloud_api_migration.md) for full setup instructions, System User tokens, and template guidelines.
 
 ---
@@ -310,8 +319,9 @@ pizza-agent/
 │   │   ├── brainClient.js              # Resilient HTTP client communicating with Brain
 │   │   ├── internalServer.js           # Internal push server (POST /send) for staff notifications
 │   │   ├── sender.js                   # WhatsApp outbound messaging helper
-│   │   └── media.js                    # Voice note download and decoding utilities
-│   ├── meta_cloud_adapter_example.js   # Reference Meta Cloud API Express adapter
+│   │   ├── media.js                    # Voice note download and decoding utilities
+│   │   └── cloud.js                    # Official Meta Cloud API webhook gateway
+│   ├── meta_cloud_adapter_example.js   # Earlier Express reference for the same contract
 │   ├── package.json
 │   └── package-lock.json
 │
@@ -356,7 +366,9 @@ pizza-agent/
     │   │   └── stt.py                  # Faster-Whisper speech-to-text service
     │   └── db/
     │       ├── models.py               # SQLAlchemy/Pydantic customer, order, and log models
-    │       ├── order_repo.py           # SQLite repository with WAL mode and busy timeouts
+    │       ├── order_repo.py           # Postgres order repository and local-only connection guard
+    │       ├── migrate.py              # Applies numbered SQL migrations
+    │       ├── migrations/             # Order schema migrations
     │       └── retention.py            # Privacy data retention pruner
     ├── data/
     │   ├── branches.json               # Outlet coordinates, operating hours, and zone radii

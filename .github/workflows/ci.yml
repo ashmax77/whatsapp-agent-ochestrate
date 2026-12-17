@@ -17,6 +17,22 @@ jobs:
   brain-ci:
     name: Brain Tests & Evaluation Gates
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pizza_hut
+          POSTGRES_PASSWORD: pizza_hut
+          POSTGRES_DB: pizza_hut
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pizza_hut -d pizza_hut"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://pizza_hut:pizza_hut@127.0.0.1:5432/pizza_hut
     defaults:
       run:
         working-directory: brain
@@ -100,7 +116,11 @@ jobs:
           node --check src/internalServer.js
           node --check src/media.js
           node --check src/sender.js
+          node --check src/cloud.js
           node --check meta_cloud_adapter_example.js
+
+      - name: Run Cloud API gateway contract tests
+        run: npm test
 
   docker-ci:
     name: Docker Configuration Validation
