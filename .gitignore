@@ -43,6 +43,7 @@ data/chroma/
 htmlcov/
 .vscode/
 .idea/
+.cursor/
 *.swp
 
 plan.md
