@@ -4,7 +4,8 @@ FROM python:3.12-slim as base
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    HF_HOME=/opt/whisper-cache
 
 WORKDIR /app
 
@@ -19,6 +20,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
+
+# Bake the default local speech model into the image so a fresh container
+# does not download it on the first voice note. Runtime STT_MODEL must match
+# this build arg unless the host can download another model.
+ARG STT_MODEL=small
+RUN python -c "from faster_whisper import WhisperModel; WhisperModel('${STT_MODEL}', device='cpu', compute_type='int8')"
 
 # Copy application source code
 # Note: brain/.dockerignore explicitly excludes data/knowledge/internal/ per Decision D17

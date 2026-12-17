@@ -247,7 +247,7 @@ python -m eval.run --suite conversation --offline
   curl http://127.0.0.1:8000/metrics?format=json
   ```
 - **Extended Health Probes (`GET /health/extended`)**:
-  Verifies SQLite database connectivity, session store status, and system uptime:
+  Verifies SQLite database connectivity, session store status, local speech-model readiness, and system uptime:
   ```bash
   curl http://127.0.0.1:8000/health/extended
   ```

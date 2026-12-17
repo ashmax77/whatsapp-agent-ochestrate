@@ -89,6 +89,14 @@ class STTService:
         if (settings.STT_PROVIDER or "").lower().strip() == "faster_whisper":
             self._get_faster_whisper()
 
+    @property
+    def model_ready(self) -> bool:
+        """True when local speech-to-text is loaded, or when the provider does not need it."""
+        provider = (settings.STT_PROVIDER or "faster_whisper").lower().strip()
+        if provider != "faster_whisper":
+            return True
+        return self._whisper_model is not None
+
     def transcribe_file(self, wav_path: Path, duration_s: float = 0.0) -> TranscriptionResult:
         """Transcribes a 16 kHz mono WAV file using the configured STT provider."""
         if self._stub_handler is not None:

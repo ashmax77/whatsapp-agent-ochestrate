@@ -43,6 +43,25 @@ class TestBrainAPI(unittest.TestCase):
             self.assertIsNotNone(reply.reply_text)
             self.assertIn("Veggie", reply.reply_text)
 
+    def test_extended_health_reports_speech_model_readiness(self):
+        from app.main import health_extended
+        from app.voice.stt import stt_service
+
+        with patch.object(type(stt_service), "model_ready", False):
+            body = health_extended()
+        self.assertEqual(body["stt"], "not_loaded")
+        self.assertEqual(body["status"], "degraded")
+
+    def test_startup_preloads_the_speech_model(self):
+        from app.main import lifespan
+
+        async def _run():
+            with patch("app.main.stt_service.preload_model") as preload:
+                async with lifespan(None):
+                    preload.assert_called_once()
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

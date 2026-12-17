@@ -2,6 +2,7 @@ import asyncio
 import sys
 import time
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI, Header, HTTPException, Query, Response
@@ -28,7 +29,21 @@ from app.voice.stt import stt_service
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("brain")
 
-app = FastAPI(title="Pizza Agent Brain")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Load the local speech model before the first voice note arrives."""
+    try:
+        await asyncio.to_thread(stt_service.preload_model)
+        if stt_service.model_ready:
+            log.info("Speech-to-text model is ready")
+    except Exception as exc:
+        # Text ordering must still start if the speech model cannot load.
+        log.warning("Speech-to-text preload failed: %s", exc)
+    yield
+
+
+app = FastAPI(title="Pizza Agent Brain", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -47,10 +62,12 @@ def health_extended():
     except Exception as e:
         log.warning("Health check DB error: %s", e)
 
+    stt_ready = stt_service.model_ready
     return {
-        "status": "healthy" if db_ok else "degraded",
+        "status": "healthy" if db_ok and stt_ready else "degraded",
         "database": "connected" if db_ok else "error",
         "session_store": "active",
+        "stt": "ready" if stt_ready else "not_loaded",
         "uptime_seconds": round(time.time() - metrics.start_time, 1),
     }
 
