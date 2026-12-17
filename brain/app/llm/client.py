@@ -1,3 +1,4 @@
+import os
 import time
 import logging
 from typing import List, Dict, Any, Optional, Tuple
@@ -5,6 +6,8 @@ from pydantic import BaseModel
 from app.config import settings
 
 log = logging.getLogger("brain.llm")
+
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 
 class LLMUsage(BaseModel):
@@ -31,10 +34,22 @@ class LLMClient:
         self._openai_client = None
         self._client_key: Optional[Tuple[str, str]] = None
 
-    def _get_openai_client(self):
+    def _resolve_credentials(self) -> Tuple[str, str]:
+        """
+        Prefer an OpenAI-compatible key when one is set. Otherwise use GEMINI_KEY
+        against Gemini's OpenAI-compatible endpoint, which is what brain/.env configures.
+        """
         settings.refresh_from_env()
-        api_key = settings.OPENAI_API_KEY or settings.CODECRAFT_KEY or ""
-        base_url = settings.OPENAI_BASE_URL or ""
+        openai_key = settings.OPENAI_API_KEY or settings.CODECRAFT_KEY or ""
+        if openai_key:
+            return openai_key, settings.OPENAI_BASE_URL or ""
+        if settings.GEMINI_KEY:
+            explicit_base = (os.getenv("OPENAI_BASE_URL") or "").strip()
+            return settings.GEMINI_KEY, explicit_base or GEMINI_OPENAI_BASE_URL
+        return "", ""
+
+    def _get_openai_client(self):
+        api_key, base_url = self._resolve_credentials()
         key_pair = (api_key, base_url)
         if self._openai_client is None or key_pair != self._client_key:
             import openai
@@ -42,7 +57,7 @@ class LLMClient:
                 api_key=api_key or "sk-dummy",
                 base_url=base_url or None,
                 max_retries=1,
-                timeout=25.0,
+                timeout=60.0,
             )
             self._client_key = key_pair
         return self._openai_client
@@ -139,7 +154,7 @@ class LLMClient:
         settings.refresh_from_env()
         chosen_model = model or settings.SUBAGENT_MODEL
 
-        api_key = settings.OPENAI_API_KEY or settings.CODECRAFT_KEY
+        api_key, _base_url = self._resolve_credentials()
         if not api_key:
             raise RuntimeError("No LLM API key configured in environment.")
 
