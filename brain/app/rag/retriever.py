@@ -141,6 +141,10 @@ class KnowledgeRetriever:
             self._cross_encoder_checked = True
             if settings.RERANKER_MODEL:
                 try:
+                    if ":" in settings.RERANKER_MODEL:
+                        raise ValueError(
+                            f"RERANKER_MODEL '{settings.RERANKER_MODEL}' is not a local Hugging Face model id"
+                        )
                     self._cross_encoder = _CrossEncoderReranker(settings.RERANKER_MODEL)
                     log.info("Cross-encoder reranker enabled: %s", settings.RERANKER_MODEL)
                 except Exception as e:
