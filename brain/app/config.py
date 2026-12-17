@@ -62,10 +62,15 @@ class Settings(BaseModel):
         self.OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://codecraftapi.com/v1")
         self.OPENAI_API_KEY = os.getenv("OPENAI_KEY") or os.getenv("OPENAI_API_KEY", "")
         self.CODECRAFT_KEY = os.getenv("CODECRAFT_KEY", "")
+        self.GEMINI_KEY = os.getenv("GEMINI_KEY", "")
         self.ORCHESTRATOR_MODEL = os.getenv("ORCHESTRATOR_MODEL", "gpt-5.5")
         self.SUBAGENT_MODEL = os.getenv("SUBAGENT_MODEL", "gemini-3.7-flash")
         self.JUDGE_MODEL = os.getenv("JUDGE_MODEL", "gpt-5.5-pro")
         self.EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
+        self.TTS_ENABLED = os.getenv("TTS_ENABLED", "false").lower() == "true"
+        self.TTS_PROVIDER = os.getenv("TTS_PROVIDER", "gemini")
+        self.TTS_MODEL = os.getenv("TTS_MODEL", "gemini-3.8-flash-lite-tts")
+        self.TTS_VOICE = os.getenv("TTS_VOICE", "Kore")
 
     PROJECT_NAME: str = "Pizza Hut WhatsApp Multi-Agent Brain"
     
@@ -82,6 +87,9 @@ class Settings(BaseModel):
     )
     CODECRAFT_KEY: str = Field(
         default_factory=lambda: os.getenv("CODECRAFT_KEY", "")
+    )
+    GEMINI_KEY: str = Field(
+        default_factory=lambda: os.getenv("GEMINI_KEY", "")
     )
     
     # Models
@@ -179,7 +187,11 @@ class Settings(BaseModel):
     TTS_ENABLED: bool = Field(
         default_factory=lambda: os.getenv("TTS_ENABLED", "false").lower() == "true"
     )
-    TTS_PROVIDER: str = Field(default_factory=lambda: os.getenv("TTS_PROVIDER", "openai"))
+    TTS_PROVIDER: str = Field(default_factory=lambda: os.getenv("TTS_PROVIDER", "gemini"))
+    TTS_MODEL: str = Field(
+        default_factory=lambda: os.getenv("TTS_MODEL", "gemini-3.8-flash-lite-tts")
+    )
+    TTS_VOICE: str = Field(default_factory=lambda: os.getenv("TTS_VOICE", "Kore"))
 
     # Phase 7: Escalation, Post-Order & Per-Branch Staff Notifications
     GATEWAY_INTERNAL_URL: str = Field(

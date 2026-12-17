@@ -22,7 +22,7 @@ from app.voice.audio import (
     validate_and_decode_audio,
 )
 from app.voice.stt import TranscriptionResult, _load_audio_input, stt_service
-from app.voice.tts import _convert_to_ogg_opus
+from app.voice.tts import _convert_to_ogg_opus, tts_service
 from eval.runners.voice_eval import run_voice_eval
 
 
@@ -53,8 +53,12 @@ def _make_wav_b64(duration_s: float = 0.5, sample_rate: int = 16000) -> str:
 class TestPhase6Voice(unittest.TestCase):
     def setUp(self):
         stt_service.set_stub_handler(None)
+        # Keep voice-flow tests offline unless a test enables TTS explicitly.
+        self._tts_enabled = patch.object(settings, "TTS_ENABLED", False)
+        self._tts_enabled.start()
 
     def tearDown(self):
+        self._tts_enabled.stop()
         stt_service.set_stub_handler(None)
 
     def test_audio_validation_and_limits(self):
@@ -388,6 +392,60 @@ class TestPhase6Voice(unittest.TestCase):
         self.assertEqual(calls, [True, False])
         self.assertEqual(res.text, "Yes")
         self.assertEqual(res.provider, "faster_whisper")
+
+    def test_gemini_tts_returns_ogg_for_english_voice_reply(self):
+        wav_bytes = base64.b64decode(_make_wav_b64(0.3))
+        audio_b64 = base64.b64encode(wav_bytes).decode("ascii")
+
+        class _FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "candidates": [
+                        {"content": {"parts": [{"inlineData": {"data": audio_b64, "mimeType": "audio/wav"}}]}}
+                    ]
+                }
+
+        captured = {}
+
+        def _fake_post(url, headers, json, timeout):
+            captured["url"] = url
+            captured["model_in_url"] = "gemini-3.8-flash-lite-tts" in url
+            captured["has_key_header"] = "x-goog-api-key" in headers
+            captured["voice"] = json["generationConfig"]["speechConfig"]["voiceConfig"]["voice"]
+            return _FakeResponse()
+
+        with patch.object(settings, "TTS_ENABLED", True), patch.object(
+            settings, "TTS_PROVIDER", "gemini"
+        ), patch.object(settings, "GEMINI_KEY", "test-gemini-key"), patch.object(
+            settings, "TTS_MODEL", "gemini-3.8-flash-lite-tts"
+        ), patch.object(settings, "TTS_VOICE", "Kore"), patch(
+            "httpx.post", side_effect=_fake_post
+        ), patch.object(type(settings), "refresh_from_env", return_value=None):
+            result = tts_service.synthesize_for_reply(
+                "Your order is ready.", language="en", source="voice"
+            )
+
+        self.assertIsNotNone(result)
+        audio_out, mime = result
+        self.assertEqual(mime, "audio/ogg; codecs=opus")
+        self.assertTrue(base64.b64decode(audio_out).startswith(b"OggS"))
+        self.assertTrue(captured["model_in_url"])
+        self.assertTrue(captured["has_key_header"])
+        self.assertEqual(captured["voice"], "Kore")
+
+    def test_gemini_tts_falls_back_to_text_when_key_is_missing(self):
+        with patch.object(settings, "TTS_ENABLED", True), patch.object(
+            settings, "TTS_PROVIDER", "gemini"
+        ), patch.object(settings, "GEMINI_KEY", ""), patch.object(
+            type(settings), "refresh_from_env", return_value=None
+        ):
+            result = tts_service.synthesize_for_reply(
+                "Your order is ready.", language="en", source="voice"
+            )
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":

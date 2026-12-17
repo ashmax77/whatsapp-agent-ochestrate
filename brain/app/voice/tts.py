@@ -108,44 +108,75 @@ class TTSService:
             log.info("TTS skipped for language='%s'; falling back to text reply", language)
             return None
 
-        provider = (settings.TTS_PROVIDER or "openai").lower().strip()
+        provider = (settings.TTS_PROVIDER or "gemini").lower().strip()
 
         if provider == "stub":
             wav_bytes = _generate_minimal_tone_wav()
             return base64.b64encode(wav_bytes).decode("ascii"), "audio/ogg; codecs=opus"
 
+        if provider != "gemini":
+            log.warning("Unsupported TTS provider '%s'; falling back to text", provider)
+            return None
+
         try:
-            api_key = settings.CODECRAFT_KEY or settings.OPENAI_API_KEY
-            if not api_key:
-                log.warning("TTS enabled but no API key found; falling back to text")
+            wav_bytes = self._synthesize_with_gemini(text)
+            if not wav_bytes:
                 return None
-
-            from openai import OpenAI
-
-            client_kwargs = {"api_key": api_key, "timeout": 15.0}
-            if settings.OPENAI_BASE_URL:
-                client_kwargs["base_url"] = settings.OPENAI_BASE_URL
-            client = OpenAI(**client_kwargs)
-
-            # Strip heavy receipt formatting lines so voice output stays concise
-            spoken_text = " ".join(line.strip() for line in text.splitlines() if line.strip())
-            if len(spoken_text) > 500:
-                spoken_text = spoken_text[:500]
-
-            resp = client.audio.speech.create(
-                model="tts-1",
-                voice="alloy",
-                input=spoken_text,
-                response_format="opus",
-            )
-            raw_bytes = resp.read() if hasattr(resp, "read") else bytes(resp.content)
-            if not raw_bytes:
-                return None
-            ogg_bytes, mime = _convert_to_ogg_opus(raw_bytes, in_ext=".ogg")
+            ogg_bytes, mime = _convert_to_ogg_opus(wav_bytes, in_ext=".wav")
             return base64.b64encode(ogg_bytes).decode("ascii"), mime
         except Exception as exc:
             log.warning("TTS synthesis failed (%s); falling back to text-only reply", exc)
             return None
+
+    def _synthesize_with_gemini(self, text: str) -> Optional[bytes]:
+        """Calls Gemini TTS and returns WAV bytes. Returns None when the key or audio is missing."""
+        settings.refresh_from_env()
+        api_key = settings.GEMINI_KEY
+        if not api_key:
+            log.warning("TTS enabled but GEMINI_KEY is not set; falling back to text")
+            return None
+
+        spoken_text = " ".join(line.strip() for line in text.splitlines() if line.strip())
+        if len(spoken_text) > 500:
+            spoken_text = spoken_text[:500]
+
+        model = settings.TTS_MODEL or "gemini-3.8-flash-lite-tts"
+        voice = settings.TTS_VOICE or "Kore"
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent"
+        )
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": spoken_text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"voice": voice}},
+            },
+        }
+
+        import httpx
+
+        response = httpx.post(
+            url,
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json=payload,
+            timeout=15.0,
+        )
+        response.raise_for_status()
+        body = response.json()
+        parts = (
+            body.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [])
+        )
+        if not parts:
+            log.warning("Gemini TTS returned no audio parts for model %s", model)
+            return None
+        audio_b64 = (parts[0].get("inlineData") or {}).get("data")
+        if not audio_b64:
+            log.warning("Gemini TTS returned an empty audio payload for model %s", model)
+            return None
+        return base64.b64decode(audio_b64)
 
 
 tts_service = TTSService()
