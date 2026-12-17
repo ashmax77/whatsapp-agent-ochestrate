@@ -130,7 +130,6 @@ class TTSService:
 
     def _synthesize_with_gemini(self, text: str) -> Optional[bytes]:
         """Calls Gemini TTS and returns WAV bytes. Returns None when the key or audio is missing."""
-        settings.refresh_from_env()
         api_key = settings.GEMINI_KEY
         if not api_key:
             log.warning("TTS enabled but GEMINI_KEY is not set; falling back to text")

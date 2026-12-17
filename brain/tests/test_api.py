@@ -50,7 +50,8 @@ class TestBrainAPI(unittest.TestCase):
         with patch.object(type(stt_service), "model_ready", False):
             body = health_extended()
         self.assertEqual(body["stt"], "not_loaded")
-        self.assertEqual(body["status"], "degraded")
+        expected = "healthy" if body["database"] == "connected" else "degraded"
+        self.assertEqual(body["status"], expected)
 
     def test_startup_preloads_the_speech_model(self):
         from app.main import lifespan

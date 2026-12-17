@@ -423,10 +423,11 @@ class TestPhase6Voice(unittest.TestCase):
             settings, "TTS_MODEL", "gemini-3.8-flash-lite-tts"
         ), patch.object(settings, "TTS_VOICE", "Kore"), patch(
             "httpx.post", side_effect=_fake_post
-        ), patch.object(type(settings), "refresh_from_env", return_value=None):
+        ), patch.object(type(settings), "refresh_from_env") as refresh:
             result = tts_service.synthesize_for_reply(
                 "Your order is ready.", language="en", source="voice"
             )
+            refresh.assert_not_called()
 
         self.assertIsNotNone(result)
         audio_out, mime = result
@@ -439,9 +440,7 @@ class TestPhase6Voice(unittest.TestCase):
     def test_gemini_tts_falls_back_to_text_when_key_is_missing(self):
         with patch.object(settings, "TTS_ENABLED", True), patch.object(
             settings, "TTS_PROVIDER", "gemini"
-        ), patch.object(settings, "GEMINI_KEY", ""), patch.object(
-            type(settings), "refresh_from_env", return_value=None
-        ):
+        ), patch.object(settings, "GEMINI_KEY", ""):
             result = tts_service.synthesize_for_reply(
                 "Your order is ready.", language="en", source="voice"
             )

@@ -64,7 +64,7 @@ def health_extended():
 
     stt_ready = stt_service.model_ready
     return {
-        "status": "healthy" if db_ok and stt_ready else "degraded",
+        "status": "healthy" if db_ok else "degraded",
         "database": "connected" if db_ok else "error",
         "session_store": "active",
         "stt": "ready" if stt_ready else "not_loaded",
