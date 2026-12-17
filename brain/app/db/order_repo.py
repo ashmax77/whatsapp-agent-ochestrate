@@ -1,107 +1,127 @@
+import hashlib
 import json
-import sqlite3
 import logging
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+import psycopg
+from psycopg import sql
+from psycopg.rows import dict_row
+
 from app.config import settings
-from app.db.models import Customer, Handoff, MessageLog, Order, OrderItem, OrderStatus
+from app.db.migrate import apply_migrations
+from app.db.models import Customer, Handoff, Order, OrderItem, OrderStatus
 from app.services import clock
 
 log = logging.getLogger("brain.order_repo")
 
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS customers (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL UNIQUE,
-    push_name TEXT,
-    created_at TEXT NOT NULL
-);
+LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "postgres", "host.docker.internal"}
+IMPORT_TABLES = ("customers", "orders", "order_items", "handoffs", "message_logs")
 
-CREATE TABLE IF NOT EXISTS orders (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    order_no TEXT NOT NULL UNIQUE,
-    customer_id INTEGER NOT NULL,
-    branch_id TEXT NOT NULL,
-    fulfilment TEXT NOT NULL,
-    address TEXT,
-    lat REAL,
-    lng REAL,
-    zone_id TEXT,
-    subtotal INTEGER NOT NULL,
-    delivery_fee INTEGER NOT NULL,
-    discount INTEGER NOT NULL,
-    total INTEGER NOT NULL,
-    promo_code TEXT,
-    status TEXT NOT NULL DEFAULT 'new',
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (customer_id) REFERENCES customers(id)
-);
 
-CREATE TABLE IF NOT EXISTS order_items (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    order_id INTEGER NOT NULL,
-    item_id TEXT NOT NULL,
-    name_snapshot TEXT NOT NULL,
-    size TEXT NOT NULL,
-    qty INTEGER NOT NULL,
-    unit_price INTEGER NOT NULL,
-    line_total INTEGER NOT NULL,
-    notes TEXT,
-    combo_choices_json TEXT,
-    FOREIGN KEY (order_id) REFERENCES orders(id)
-);
+def assert_local_database_url(database_url: str) -> str:
+    """Reject any Postgres URL that is not bound to a local host."""
+    parsed = urlparse(database_url)
+    if parsed.scheme not in {"postgresql", "postgres"}:
+        raise ValueError("DATABASE_URL must be a local PostgreSQL URL")
+    host = (parsed.hostname or "").lower()
+    if host not in LOCAL_DATABASE_HOSTS:
+        raise ValueError("DATABASE_URL must point at a local PostgreSQL host")
+    return database_url
 
-CREATE TABLE IF NOT EXISTS handoffs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL,
-    branch_id TEXT,
-    reason TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'open',
-    created_at TEXT NOT NULL,
-    resolved_at TEXT
-);
 
-CREATE TABLE IF NOT EXISTS message_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL,
-    direction TEXT NOT NULL,
-    type TEXT NOT NULL,
-    text TEXT,
-    trace_id TEXT,
-    created_at TEXT NOT NULL
-);
-"""
+def schema_for_db_path(db_path: Path) -> str:
+    resolved = Path(db_path).resolve()
+    if resolved == Path(settings.DB_PATH).resolve():
+        return "public"
+    digest = hashlib.sha1(str(resolved).encode("utf-8")).hexdigest()[:16]
+    return f"iso_{digest}"
 
 
 class OrderRepo:
-    def __init__(self, db_path: Optional[Path] = None):
-        self.db_path = db_path or settings.DB_PATH
+    def __init__(self, db_path: Optional[Path] = None, database_url: Optional[str] = None):
+        self.db_path = Path(db_path) if db_path else Path(settings.DB_PATH)
+        self.database_url = assert_local_database_url(database_url or settings.DATABASE_URL)
         self.init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-        except Exception:
-            pass
+    def _schema(self) -> str:
+        return schema_for_db_path(self.db_path)
+
+    def _connect(self) -> psycopg.Connection:
+        conn = psycopg.connect(self.database_url, row_factory=dict_row, connect_timeout=5)
+        conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self._schema())))
         return conn
 
     def init_db(self) -> None:
-        with self._connect() as conn:
-            conn.executescript(SCHEMA_SQL)
+        schema = self._schema()
+        with psycopg.connect(self.database_url, row_factory=dict_row, connect_timeout=5) as conn:
+            if schema != "public":
+                conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
+            conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+            apply_migrations(conn)
+            if schema == "public":
+                self._import_sqlite_if_needed(conn)
             conn.commit()
+
+    def drop_isolated_schema(self) -> None:
+        schema = self._schema()
+        if schema == "public":
+            return
+        with psycopg.connect(self.database_url, connect_timeout=5) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+            conn.commit()
+
+    def _import_sqlite_if_needed(self, conn: psycopg.Connection) -> None:
+        sqlite_path = Path(settings.DB_PATH)
+        if not sqlite_path.exists():
+            return
+        existing = conn.execute("SELECT COUNT(*) AS cnt FROM orders").fetchone()
+        if existing and int(existing["cnt"]) > 0:
+            return
+
+        source = sqlite3.connect(str(sqlite_path))
+        source.row_factory = sqlite3.Row
+        try:
+            imported = 0
+            for table in IMPORT_TABLES:
+                rows = source.execute(f"SELECT * FROM {table}").fetchall()
+                if not rows:
+                    continue
+                columns = rows[0].keys()
+                column_sql = sql.SQL(", ").join(sql.Identifier(column) for column in columns)
+                placeholders = sql.SQL(", ").join(sql.Placeholder() for _ in columns)
+                insert = sql.SQL("INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING").format(
+                    sql.Identifier(table),
+                    column_sql,
+                    placeholders,
+                )
+                for row in rows:
+                    conn.execute(insert, tuple(row[column] for column in columns))
+                    imported += 1
+                conn.execute(
+                    sql.SQL(
+                        "SELECT setval(pg_get_serial_sequence(%s, 'id'), COALESCE((SELECT MAX(id) FROM {}), 1), true)"
+                    ).format(sql.Identifier(table)),
+                    (table,),
+                )
+            if imported:
+                log.info("Imported %s rows from %s into local Postgres", imported, sqlite_path)
+        finally:
+            source.close()
 
     def get_or_create_customer(self, user_id: str, push_name: Optional[str] = None) -> Customer:
         now_iso = clock.now().isoformat()
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM customers WHERE user_id = ?", (user_id,)).fetchone()
+            row = conn.execute("SELECT * FROM customers WHERE user_id = %s", (user_id,)).fetchone()
             if row:
                 if push_name and push_name != row["push_name"]:
-                    conn.execute("UPDATE customers SET push_name = ? WHERE id = ?", (push_name, row["id"]))
+                    conn.execute(
+                        "UPDATE customers SET push_name = %s WHERE id = %s",
+                        (push_name, row["id"]),
+                    )
                     conn.commit()
                 return Customer(
                     id=row["id"],
@@ -110,22 +130,28 @@ class OrderRepo:
                     created_at=datetime.fromisoformat(row["created_at"]),
                 )
 
-            cur = conn.execute(
-                "INSERT INTO customers (user_id, push_name, created_at) VALUES (?, ?, ?)",
+            inserted = conn.execute(
+                """
+                INSERT INTO customers (user_id, push_name, created_at)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (user_id) DO UPDATE SET user_id = EXCLUDED.user_id
+                RETURNING *
+                """,
                 (user_id, push_name, now_iso),
-            )
+            ).fetchone()
             conn.commit()
             return Customer(
-                id=cur.lastrowid,
-                user_id=user_id,
-                push_name=push_name,
-                created_at=datetime.fromisoformat(now_iso),
+                id=inserted["id"],
+                user_id=inserted["user_id"],
+                push_name=push_name or inserted["push_name"],
+                created_at=datetime.fromisoformat(inserted["created_at"]),
             )
 
-    def _next_order_no(self, conn: sqlite3.Connection, now_dt: datetime) -> str:
+    def _next_order_no(self, conn: psycopg.Connection, now_dt: datetime) -> str:
         date_prefix = f"PH-{now_dt.strftime('%Y%m%d')}-"
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (date_prefix,))
         row = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM orders WHERE order_no LIKE ?",
+            "SELECT COUNT(*) AS cnt FROM orders WHERE order_no LIKE %s",
             (f"{date_prefix}%",),
         ).fetchone()
         seq = (int(row["cnt"]) if row else 0) + 1
@@ -155,12 +181,13 @@ class OrderRepo:
 
         with self._connect() as conn:
             order_no = self._next_order_no(conn, current)
-            cur = conn.execute(
+            inserted = conn.execute(
                 """
                 INSERT INTO orders (
                     order_no, customer_id, branch_id, fulfilment, address, lat, lng,
                     zone_id, subtotal, delivery_fee, discount, total, promo_code, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
                 """,
                 (
                     order_no,
@@ -179,8 +206,8 @@ class OrderRepo:
                     OrderStatus.NEW.value,
                     now_iso,
                 ),
-            )
-            order_id = int(cur.lastrowid)
+            ).fetchone()
+            order_id = int(inserted["id"])
 
             saved_items: List[OrderItem] = []
             for item in items:
@@ -189,12 +216,13 @@ class OrderRepo:
                     if item.get("combo_choices")
                     else None
                 )
-                ic = conn.execute(
+                item_row = conn.execute(
                     """
                     INSERT INTO order_items (
                         order_id, item_id, name_snapshot, size, qty,
                         unit_price, line_total, notes, combo_choices_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id
                     """,
                     (
                         order_id,
@@ -207,10 +235,10 @@ class OrderRepo:
                         item.get("notes"),
                         combo_json,
                     ),
-                )
+                ).fetchone()
                 saved_items.append(
                     OrderItem(
-                        id=int(ic.lastrowid),
+                        id=int(item_row["id"]),
                         order_id=order_id,
                         item_id=item["item_id"],
                         name_snapshot=item["name"],
@@ -252,7 +280,7 @@ class OrderRepo:
                 SELECT o.*, c.user_id AS user_id
                 FROM orders o
                 JOIN customers c ON c.id = o.customer_id
-                WHERE o.order_no = ?
+                WHERE o.order_no = %s
                 """,
                 (order_no.strip().upper(),),
             ).fetchone()
@@ -260,46 +288,46 @@ class OrderRepo:
                 return None
 
             item_rows = conn.execute(
-                "SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC",
+                "SELECT * FROM order_items WHERE order_id = %s ORDER BY id ASC",
                 (row["id"],),
             ).fetchall()
 
-            items = [
-                OrderItem(
-                    id=ir["id"],
-                    order_id=ir["order_id"],
-                    item_id=ir["item_id"],
-                    name_snapshot=ir["name_snapshot"],
-                    size=ir["size"],
-                    qty=ir["qty"],
-                    unit_price=ir["unit_price"],
-                    line_total=ir["line_total"],
-                    notes=ir["notes"],
-                    combo_choices_json=ir["combo_choices_json"],
-                )
-                for ir in item_rows
-            ]
-
-            return Order(
-                id=row["id"],
-                order_no=row["order_no"],
-                customer_id=row["customer_id"],
-                user_id=row["user_id"],
-                branch_id=row["branch_id"],
-                fulfilment=row["fulfilment"],
-                address=row["address"],
-                lat=row["lat"],
-                lng=row["lng"],
-                zone_id=row["zone_id"],
-                subtotal=row["subtotal"],
-                delivery_fee=row["delivery_fee"],
-                discount=row["discount"],
-                total=row["total"],
-                promo_code=row["promo_code"],
-                status=OrderStatus(row["status"]),
-                created_at=datetime.fromisoformat(row["created_at"]),
-                items=items,
+        items = [
+            OrderItem(
+                id=ir["id"],
+                order_id=ir["order_id"],
+                item_id=ir["item_id"],
+                name_snapshot=ir["name_snapshot"],
+                size=ir["size"],
+                qty=ir["qty"],
+                unit_price=ir["unit_price"],
+                line_total=ir["line_total"],
+                notes=ir["notes"],
+                combo_choices_json=ir["combo_choices_json"],
             )
+            for ir in item_rows
+        ]
+
+        return Order(
+            id=row["id"],
+            order_no=row["order_no"],
+            customer_id=row["customer_id"],
+            user_id=row["user_id"],
+            branch_id=row["branch_id"],
+            fulfilment=row["fulfilment"],
+            address=row["address"],
+            lat=row["lat"],
+            lng=row["lng"],
+            zone_id=row["zone_id"],
+            subtotal=row["subtotal"],
+            delivery_fee=row["delivery_fee"],
+            discount=row["discount"],
+            total=row["total"],
+            promo_code=row["promo_code"],
+            status=OrderStatus(row["status"]),
+            created_at=datetime.fromisoformat(row["created_at"]),
+            items=items,
+        )
 
     def list_orders_for_user(self, user_id: str) -> List[Order]:
         with self._connect() as conn:
@@ -308,7 +336,7 @@ class OrderRepo:
                 SELECT o.order_no
                 FROM orders o
                 JOIN customers c ON c.id = o.customer_id
-                WHERE c.user_id = ?
+                WHERE c.user_id = %s
                 ORDER BY o.id DESC
                 """,
                 (user_id,),
@@ -319,7 +347,7 @@ class OrderRepo:
         clean_no = order_no.strip().upper()
         with self._connect() as conn:
             cur = conn.execute(
-                "UPDATE orders SET status = ? WHERE order_no = ?",
+                "UPDATE orders SET status = %s WHERE order_no = %s",
                 (status.value, clean_no),
             )
             conn.commit()
@@ -331,12 +359,12 @@ class OrderRepo:
         with self._connect() as conn:
             if branch_id:
                 rows = conn.execute(
-                    "SELECT order_no FROM orders WHERE branch_id = ? ORDER BY id DESC LIMIT ?",
+                    "SELECT order_no FROM orders WHERE branch_id = %s ORDER BY id DESC LIMIT %s",
                     (branch_id, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT order_no FROM orders ORDER BY id DESC LIMIT ?",
+                    "SELECT order_no FROM orders ORDER BY id DESC LIMIT %s",
                     (limit,),
                 ).fetchall()
         return [o for r in rows if (o := self.get_order_by_no(r["order_no"])) is not None]
@@ -351,15 +379,16 @@ class OrderRepo:
         current = clock.now(now_dt)
         now_iso = current.isoformat()
         with self._connect() as conn:
-            cur = conn.execute(
+            inserted = conn.execute(
                 """
                 INSERT INTO handoffs (user_id, branch_id, reason, status, created_at)
-                VALUES (?, ?, ?, 'open', ?)
+                VALUES (%s, %s, %s, 'open', %s)
+                RETURNING id
                 """,
                 (user_id, branch_id, reason, now_iso),
-            )
+            ).fetchone()
             conn.commit()
-            handoff_id = int(cur.lastrowid)
+            handoff_id = int(inserted["id"])
 
         return Handoff(
             id=handoff_id,
@@ -382,8 +411,8 @@ class OrderRepo:
             cur = conn.execute(
                 """
                 UPDATE handoffs
-                SET status = 'resolved', resolved_at = ?
-                WHERE user_id = ? AND status = 'open'
+                SET status = 'resolved', resolved_at = %s
+                WHERE user_id = %s AND status = 'open'
                 """,
                 (now_iso, user_id),
             )
@@ -394,7 +423,7 @@ class OrderRepo:
         with self._connect() as conn:
             if branch_id:
                 rows = conn.execute(
-                    "SELECT * FROM handoffs WHERE status = 'open' AND branch_id = ? ORDER BY id DESC",
+                    "SELECT * FROM handoffs WHERE status = 'open' AND branch_id = %s ORDER BY id DESC",
                     (branch_id,),
                 ).fetchall()
             else:
@@ -415,32 +444,30 @@ class OrderRepo:
             for r in rows
         ]
 
-
     def forget_customer(self, user_id: str) -> Dict[str, Any]:
         """GDPR / Right-to-be-Forgotten customer data erasure."""
         with self._connect() as conn:
-            # Delete chat logs
-            cur_logs = conn.execute("DELETE FROM message_logs WHERE user_id = ?", (user_id,))
+            cur_logs = conn.execute("DELETE FROM message_logs WHERE user_id = %s", (user_id,))
             deleted_logs = cur_logs.rowcount
 
-            # Delete handoffs
-            cur_handoffs = conn.execute("DELETE FROM handoffs WHERE user_id = ?", (user_id,))
+            cur_handoffs = conn.execute("DELETE FROM handoffs WHERE user_id = %s", (user_id,))
             deleted_handoffs = cur_handoffs.rowcount
 
-            # Redact PII from past orders
             cur_orders = conn.execute(
-                "UPDATE orders SET address = '[REDACTED]', lat = NULL, lng = NULL WHERE user_id = ?",
+                """
+                UPDATE orders
+                SET address = '[REDACTED]', lat = NULL, lng = NULL
+                WHERE customer_id IN (SELECT id FROM customers WHERE user_id = %s)
+                """,
                 (user_id,),
             )
             anonymized_orders = cur_orders.rowcount
 
-            # Anonymize customer profile
             cur_cust = conn.execute(
-                "UPDATE customers SET push_name = '[REDACTED]' WHERE user_id = ?",
+                "UPDATE customers SET push_name = '[REDACTED]' WHERE user_id = %s",
                 (user_id,),
             )
             customer_found = cur_cust.rowcount > 0
-
             conn.commit()
 
         return {
@@ -455,10 +482,9 @@ class OrderRepo:
         """Purges message logs older than max_log_age_days per privacy policy."""
         cutoff = (clock.now() - timedelta(days=max_log_age_days)).isoformat()
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM message_logs WHERE created_at < ?", (cutoff,))
+            cur = conn.execute("DELETE FROM message_logs WHERE created_at < %s", (cutoff,))
             conn.commit()
             return cur.rowcount
 
 
 order_repo = OrderRepo()
-

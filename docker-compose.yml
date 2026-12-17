@@ -1,4 +1,24 @@
 services:
+  postgres:
+    image: postgres:16
+    container_name: pizza_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pizza_hut
+      POSTGRES_PASSWORD: pizza_hut_local
+      POSTGRES_DB: pizza_hut
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pizza_hut -d pizza_hut"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - pizza_network
+
   brain:
     build:
       context: ./brain
@@ -10,10 +30,15 @@ services:
     env_file:
       - path: ./brain/.env
         required: false
+    environment:
+      DATABASE_URL: postgresql://pizza_hut:pizza_hut_local@postgres:5432/pizza_hut
     volumes:
       - ./brain/data:/app/data
     depends_on:
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
     networks:
       - pizza_network
 
@@ -48,6 +73,7 @@ services:
       - pizza_network
 
 volumes:
+  postgres_data:
   redis_data:
 
 networks:

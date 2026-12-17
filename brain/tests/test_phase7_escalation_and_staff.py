@@ -280,6 +280,7 @@ class TestPhase7EscalationAndStaff(unittest.TestCase):
         async def _run():
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 temp_repo = OrderRepo(db_path=Path(tmp) / "test_phase7.db")
+                self.addCleanup(temp_repo.drop_isolated_schema)
                 store = get_session_store()
                 cust_id = "94712345678"
                 await store.delete(cust_id)

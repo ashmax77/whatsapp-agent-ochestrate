@@ -47,12 +47,15 @@ def run_demo() -> int:
 
     with tempfile.TemporaryDirectory(prefix="cli_demo_") as tmp:
         demo_orders = OrderRepo(db_path=Path(tmp) / "demo_orders.db")
-        place_res = registry.call(
-            "order.place_order",
-            session=session,
-            args={"cart_hash": session.summary_hash},
-            orders=demo_orders,
-        )
+        try:
+            place_res = registry.call(
+                "order.place_order",
+                session=session,
+                args={"cart_hash": session.summary_hash},
+                orders=demo_orders,
+            )
+        finally:
+            demo_orders.drop_isolated_schema()
     print("=== order.place_order ===")
     print(json.dumps(place_res, indent=2, ensure_ascii=False))
     clock.reset_clock()

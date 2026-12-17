@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
+from app.db.order_repo import order_repo
 from app.rag.retriever import KnowledgeRetriever
 from app.schemas import BrainReply
 from eval.isolation import (
@@ -48,7 +49,14 @@ class TestPhase8EvalPipeline(unittest.TestCase):
         self.assertEqual(summary["avg_tools_per_turn"], 1.5)
 
         with eval_sandbox(frozen_clock="2026-11-10T12:00:00+05:30", telemetry=tel) as sb:
-            self.assertTrue(sb["db_path"].exists())
+            self.assertTrue(sb["db_path"].parent.exists())
+            order_repo.get_or_create_customer("eval_sandbox_user")
+        with order_repo._connect() as conn:
+            leaked = conn.execute(
+                "SELECT 1 FROM customers WHERE user_id = %s",
+                ("eval_sandbox_user",),
+            ).fetchone()
+        self.assertIsNone(leaked)
 
     def test_l1_retrieval_gates(self):
         res = run_retrieval_eval()

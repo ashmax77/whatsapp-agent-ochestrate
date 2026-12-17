@@ -2,7 +2,7 @@
 Phase 8 (Section 12.8): Evaluation Isolation, Metadata & L7 Telemetry Harness.
 
 Guarantees every eval run is isolated from production state:
-- Temporary SQLite database (order_repo.db_path swapped & restored)
+- Temporary Postgres schema (order_repo.db_path swapped & restored)
 - Clean in-memory SessionStore
 - Mocked notifier (zero real WhatsApp pushes)
 - Optional frozen Asia/Colombo clock
@@ -168,7 +168,7 @@ def eval_sandbox(
 ) -> Generator[Dict[str, Any], None, None]:
     """
     Context manager providing complete state & I/O isolation for eval suites:
-    - Temp SQLite DB
+    - Temp Postgres schema
     - Fresh in-memory SessionStore
     - No-op notifier capture
     - Optional frozen clock
@@ -227,6 +227,7 @@ def eval_sandbox(
         notifier.set_transport(orig_transport)
         notifier.clear_events()
         session_mod._STORE_INSTANCE = orig_store
+        order_repo.drop_isolated_schema()
         order_repo.db_path = orig_db_path
         shutil.rmtree(tmp_dir, ignore_errors=True)
 

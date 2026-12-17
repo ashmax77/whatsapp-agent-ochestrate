@@ -115,6 +115,12 @@ class Settings(BaseModel):
     DB_PATH: Path = Field(
         default_factory=lambda: Path(os.getenv("DB_PATH", str(BASE_DIR / "data" / "orders.db")))
     )
+    DATABASE_URL: str = Field(
+        default_factory=lambda: os.getenv(
+            "DATABASE_URL",
+            "postgresql://pizza_hut@127.0.0.1:5433/pizza_hut",
+        )
+    )
     KB_PATH: Path = DATA_DIR / "knowledge"
     CHROMA_PATH: Path = DATA_DIR / "chroma"
     PROMPTS_DIR: Path = BASE_DIR / "app" / "agents" / "prompts"

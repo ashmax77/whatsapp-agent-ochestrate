@@ -174,6 +174,7 @@ class TestOrderFlowAndNegativeGuards(unittest.TestCase):
 
     def tearDown(self):
         clock.reset_clock()
+        self.orders.drop_isolated_schema()
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_scripted_order_flow_all_three_branches(self):

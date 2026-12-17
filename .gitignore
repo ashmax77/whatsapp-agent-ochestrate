@@ -34,6 +34,7 @@ ENV/
 
 # Data & Vector Storage (ignore SQLite databases and local vector stores)
 brain/data/*.db
+brain/data/pg/
 brain/data/chroma/
 data/chroma/
 
