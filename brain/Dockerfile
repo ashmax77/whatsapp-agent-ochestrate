@@ -35,7 +35,7 @@ COPY data/ ./data/
 # Expose default brain port
 EXPOSE 8000
 
-# Health check
+# Liveness only. Readiness is GET /health/ready and includes LLM config and Redis when required.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:8000/health || exit 1
 

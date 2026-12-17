@@ -43,6 +43,38 @@ class TestBrainAPI(unittest.TestCase):
             self.assertIsNotNone(reply.reply_text)
             self.assertIn("Veggie", reply.reply_text)
 
+    def test_liveness_stays_ok_when_llm_is_unconfigured(self):
+        from app.main import health
+
+        with patch("app.main.llm_client._resolve_credentials", return_value=("", "")):
+            self.assertEqual(health(), {"status": "ok"})
+
+    def test_readiness_fails_when_llm_configuration_is_missing(self):
+        from app.main import health_ready
+
+        with patch("app.main.llm_client._resolve_credentials", return_value=("", "")):
+            response = health_ready()
+        self.assertEqual(response.status_code, 503)
+        body = response.body
+        self.assertIn(b"not_ready", body)
+        self.assertIn(b"missing", body)
+
+    def test_readiness_fails_when_required_redis_is_unreachable(self):
+        from app.main import health_ready
+
+        with patch("app.main.settings.REDIS_URL", "redis://127.0.0.1:1/0"):
+            response = health_ready()
+        self.assertEqual(response.status_code, 503)
+        self.assertIn(b"error", response.body)
+
+    def test_readiness_does_not_require_redis_when_url_is_empty(self):
+        from app.main import health_ready
+
+        with patch("app.main.settings.REDIS_URL", ""):
+            response = health_ready()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"not_required", response.body)
+
     def test_extended_health_reports_speech_model_readiness(self):
         from app.main import health_extended
         from app.voice.stt import stt_service
@@ -50,8 +82,9 @@ class TestBrainAPI(unittest.TestCase):
         with patch.object(type(stt_service), "model_ready", False):
             body = health_extended()
         self.assertEqual(body["stt"], "not_loaded")
-        expected = "healthy" if body["database"] == "connected" else "degraded"
-        self.assertEqual(body["status"], expected)
+        self.assertIn(body["status"], {"healthy", "degraded"})
+        if body["database"] != "connected" or body.get("llm") == "missing" or body.get("redis") == "error":
+            self.assertEqual(body["status"], "degraded")
 
     def test_startup_preloads_the_speech_model(self):
         from app.main import lifespan

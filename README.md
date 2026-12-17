@@ -255,9 +255,14 @@ python -m eval.run --suite conversation --offline
   # Or request JSON format:
   curl http://127.0.0.1:8000/metrics?format=json
   ```
+- **Liveness Probe (`GET /health`)**:
+  Returns `{"status": "ok"}` while the brain process is running.
+- **Readiness Probe (`GET /health/ready`)**:
+  Returns HTTP 200 only when Postgres is reachable, a chat model key and base URL are configured, and Redis responds when `REDIS_URL` is set. Missing LLM configuration or a required Redis outage returns HTTP 503.
 - **Extended Health Probes (`GET /health/extended`)**:
-  Verifies local Postgres connectivity, session store status, local speech-model readiness, and system uptime:
+  Reports the same readiness checks, plus session store status, local speech-model readiness, and system uptime:
   ```bash
+  curl http://127.0.0.1:8000/health/ready
   curl http://127.0.0.1:8000/health/extended
   ```
 

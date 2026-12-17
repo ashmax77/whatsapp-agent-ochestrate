@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 import time
 import logging
@@ -22,6 +23,7 @@ from app.schemas import IncomingMessage, BrainReply, BrainReplyMeta
 from app.agents.orchestrator import orchestrator
 from app.services.metrics import metrics
 from app.db.order_repo import order_repo
+from app.llm.client import llm_client
 from app.state.session import get_session_store
 from app.voice.audio import AudioLimitError
 from app.voice.stt import stt_service
@@ -48,28 +50,79 @@ app = FastAPI(title="Pizza Agent Brain", lifespan=lifespan)
 
 @app.get("/health")
 def health():
+    """Liveness probe. The process is up even if chat dependencies are not ready."""
     return {"status": "ok"}
+
+
+def _database_ready() -> bool:
+    try:
+        with order_repo._connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return True
+    except Exception as e:
+        log.warning("Health check DB error: %s", e)
+        return False
+
+
+def _llm_configuration_ready() -> bool:
+    """Readiness checks that a chat key and base URL are configured, without calling the model."""
+    api_key, base_url = llm_client._resolve_credentials()
+    return bool(api_key and base_url)
+
+
+def _redis_status() -> str:
+    """Redis is required only when REDIS_URL is set. An empty URL keeps the in-memory session store."""
+    if not settings.REDIS_URL:
+        return "not_required"
+    try:
+        import redis
+
+        client = redis.Redis.from_url(
+            settings.REDIS_URL,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+        )
+        client.ping()
+        return "connected"
+    except Exception as e:
+        log.warning("Health check Redis error: %s", e)
+        return "error"
+
+
+def _readiness_report() -> dict:
+    db_ok = _database_ready()
+    llm_ok = _llm_configuration_ready()
+    redis_status = _redis_status()
+    ready = db_ok and llm_ok and redis_status in {"connected", "not_required"}
+    return {
+        "status": "ready" if ready else "not_ready",
+        "database": "connected" if db_ok else "error",
+        "llm": "configured" if llm_ok else "missing",
+        "redis": redis_status,
+        "session_store": "active",
+        "stt": "ready" if stt_service.model_ready else "not_loaded",
+        "uptime_seconds": round(time.time() - metrics.start_time, 1),
+    }
+
+
+@app.get("/health/ready")
+def health_ready():
+    """Readiness probe for traffic. Fails when the database, LLM config, or required Redis is unavailable."""
+    report = _readiness_report()
+    status_code = 200 if report["status"] == "ready" else 503
+    return Response(
+        content=json.dumps(report),
+        status_code=status_code,
+        media_type="application/json",
+    )
 
 
 @app.get("/health/extended")
 def health_extended():
-    """Detailed health check for container probes and monitoring."""
-    db_ok = False
-    try:
-        with order_repo._connect() as conn:
-            conn.execute("SELECT 1").fetchone()
-            db_ok = True
-    except Exception as e:
-        log.warning("Health check DB error: %s", e)
-
-    stt_ready = stt_service.model_ready
-    return {
-        "status": "healthy" if db_ok else "degraded",
-        "database": "connected" if db_ok else "error",
-        "session_store": "active",
-        "stt": "ready" if stt_ready else "not_loaded",
-        "uptime_seconds": round(time.time() - metrics.start_time, 1),
-    }
+    """Detailed health check for monitoring. Status follows readiness, not speech-model load."""
+    report = _readiness_report()
+    report["status"] = "healthy" if report["status"] == "ready" else "degraded"
+    return report
 
 
 @app.get("/metrics")
