@@ -1,9 +1,9 @@
 import { config } from './config.js'
 
-export async function askBrain(payload) {
+export async function askBrain(payload, brainUrl = config.brainUrl) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), config.brainTimeoutMs)
-  const url = `${config.brainUrl}/message`
+  const url = `${brainUrl}/message`
   try {
     const res = await fetch(url, {
       method: 'POST',

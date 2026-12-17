@@ -22,5 +22,6 @@ EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -f http://localhost:3001/health || exit 1
 
-# Start Baileys gateway service
-CMD ["node", "src/index.js"]
+# GATEWAY_MODE=cloud starts the official Meta webhook gateway.
+# The default remains the local Baileys development gateway.
+CMD ["sh", "-c", "if [ \"$GATEWAY_MODE\" = cloud ]; then node src/cloud.js; else node src/index.js; fi"]
