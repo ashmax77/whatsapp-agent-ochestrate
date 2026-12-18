@@ -70,10 +70,14 @@ class TestBrainAPI(unittest.TestCase):
     def test_readiness_does_not_require_redis_when_url_is_empty(self):
         from app.main import health_ready
 
-        with patch("app.main.settings.REDIS_URL", ""):
+        with patch(
+            "app.main.llm_client._resolve_credentials",
+            return_value=("test-key", "https://example.test/v1"),
+        ), patch("app.main.settings.REDIS_URL", ""):
             response = health_ready()
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 200, response.body)
         self.assertIn(b"not_required", response.body)
+        self.assertIn(b"configured", response.body)
 
     def test_extended_health_reports_speech_model_readiness(self):
         from app.main import health_extended
