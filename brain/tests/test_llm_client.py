@@ -52,10 +52,41 @@ class TestLLMClientGeminiCredentials(unittest.TestCase):
         kwargs = openai_ctor.call_args.kwargs
         self.assertEqual(kwargs["api_key"], "test-gemini-key")
         self.assertEqual(kwargs["base_url"], GEMINI_BASE_URL)
+        self.assertEqual(kwargs["max_retries"], 0)
+        self.assertLessEqual(kwargs["timeout"], 25.0)
         create_kwargs = fake_openai.chat.completions.create.call_args.kwargs
         self.assertEqual(create_kwargs["model"], "gemini-4-hydrogen")
         self.assertEqual(result.text, "pong")
         self.assertEqual(result.model, "gemini-4-hydrogen")
+
+    def test_primary_timeout_falls_back_to_subagent_before_a_second_primary_wait(self):
+        fake_openai = MagicMock()
+        fake_openai.chat.completions.create.side_effect = [
+            TimeoutError("Request timed out."),
+            _chat_response("pong"),
+        ]
+
+        with patch.object(type(settings), "refresh_from_env", return_value=None), patch.object(
+            settings, "OPENAI_API_KEY", ""
+        ), patch.object(settings, "CODECRAFT_KEY", ""), patch.object(
+            settings, "GEMINI_KEY", "test-gemini-key"
+        ), patch.object(
+            settings, "SUBAGENT_MODEL", "gemini-3.5-flash-lite"
+        ), patch("openai.OpenAI", return_value=fake_openai):
+            result = self.client.complete(
+                system="Reply briefly.",
+                messages=[{"role": "user", "content": "ping"}],
+                model="gemini-4-hydrogen",
+                max_tokens=16,
+            )
+
+        models = [
+            call.kwargs["model"]
+            for call in fake_openai.chat.completions.create.call_args_list
+        ]
+        self.assertEqual(models, ["gemini-4-hydrogen", "gemini-3.5-flash-lite"])
+        self.assertEqual(result.text, "pong")
+        self.assertEqual(result.model, "gemini-3.5-flash-lite")
 
     def test_complete_raises_when_no_chat_key_is_configured(self):
         with patch.object(type(settings), "refresh_from_env", return_value=None), patch.object(

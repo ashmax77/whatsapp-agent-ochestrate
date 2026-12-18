@@ -8,6 +8,10 @@ from app.config import settings
 log = logging.getLogger("brain.llm")
 
 GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+# One attempt only. The client falls back to SUBAGENT_MODEL on failure, and the
+# gateway aborts the WhatsApp turn at 90s, so a second 60s primary wait arrives too late.
+LLM_TIMEOUT_SECONDS = 25.0
+LLM_MAX_RETRIES = 0
 
 
 class LLMUsage(BaseModel):
@@ -56,8 +60,8 @@ class LLMClient:
             self._openai_client = openai.OpenAI(
                 api_key=api_key or "sk-dummy",
                 base_url=base_url or None,
-                max_retries=1,
-                timeout=60.0,
+                max_retries=LLM_MAX_RETRIES,
+                timeout=LLM_TIMEOUT_SECONDS,
             )
             self._client_key = key_pair
         return self._openai_client
