@@ -20,10 +20,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.docker.txt .
 RUN --mount=type=cache,target=/root/.cache/pip \
     set -eux; \
+    pip_upgraded=0; \
     for i in 1 2 3 4 5 6; do \
-      pip install --default-timeout 300 --upgrade 'pip>=25.1' && break; \
+      if pip install --default-timeout 300 --upgrade 'pip>=25.1'; then \
+        pip_upgraded=1; \
+        break; \
+      fi; \
       sleep 15; \
     done; \
+    if [ "$pip_upgraded" != 1 ]; then \
+      echo "pip upgrade failed after 6 attempts"; \
+      exit 1; \
+    fi; \
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do \
       echo "pip install attempt $i"; \
       pip install --resume-retries 50 --default-timeout 300 -r requirements.docker.txt && exit 0; \
