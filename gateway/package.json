@@ -8,7 +8,7 @@
     "start": "node src/index.js",
     "start:cloud": "node src/cloud.js",
     "dev": "node --watch src/index.js",
-    "test": "node --test test/cloud.test.js"
+    "test": "node --test test/cloud.test.js test/health.test.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.0.0-rc14",

@@ -265,6 +265,12 @@ python -m eval.run --suite conversation --offline
   curl http://127.0.0.1:8000/health/ready
   curl http://127.0.0.1:8000/health/extended
   ```
+- **Gateway Health (`GET /health` on port 3001)**:
+  Reports the real WhatsApp connection in `whatsappConnected`. If that connection stays down for more than 5 minutes, the gateway logs an alert and returns `alert: true`.
+- **Internal secret**:
+  `INTERNAL_SECRET` must match in the brain and gateway. The development default is accepted only when `APP_ENV` is `development`, `local`, or `test`.
+- **Abuse limits**:
+  `BLOCKED_USER_IDS` is checked before the orchestrator. A cart may contain at most `MAX_CART_LINES` lines, default 20.
 
 ---
 
@@ -308,7 +314,8 @@ pizza-agent/
 │   └── workflows/
 │       └── ci.yml                      # Multi-job CI workflow (Brain gates, Gateway lint, Docker config)
 ├── Makefile                            # Unified targets (make test, make eval, make validate-kb, make load-test)
-├── .gitignore                          # Excludes local environments, DBs, caches, and docs/
+├── .gitignore                          # Excludes local environments, DBs, caches, and private docs
+├── docs/runbook.md                     # Pairing, secret rotation, index rebuild, and rollback
 ├── docker-compose.yml                  # Production stack (Brain + Gateway + Redis)
 ├── plan.md                             # Phase-by-phase engineering specification
 ├── README.md                           # Master project documentation
@@ -323,6 +330,8 @@ pizza-agent/
 │   │   ├── config.js                   # Gateway configuration loader
 │   │   ├── brainClient.js              # Resilient HTTP client communicating with Brain
 │   │   ├── internalServer.js           # Internal push server (POST /send) for staff notifications
+│   │   ├── connectionHealth.js         # Real WhatsApp connection state and 5-minute downtime alert
+│   │   ├── internalSecret.js           # Refuses the development secret outside local work
 │   │   ├── sender.js                   # WhatsApp outbound messaging helper
 │   │   ├── media.js                    # Voice note download and decoding utilities
 │   │   └── cloud.js                    # Official Meta Cloud API webhook gateway

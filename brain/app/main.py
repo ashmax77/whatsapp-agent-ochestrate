@@ -24,6 +24,7 @@ from app.agents.orchestrator import orchestrator
 from app.services.metrics import metrics
 from app.db.order_repo import order_repo
 from app.llm.client import llm_client
+from app.services.access import assert_internal_secret, is_blocked_user
 from app.state.session import get_session_store
 from app.voice.audio import AudioLimitError
 from app.voice.stt import stt_service
@@ -35,6 +36,7 @@ log = logging.getLogger("brain")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Load the local speech model before the first voice note arrives."""
+    assert_internal_secret()
     try:
         await asyncio.to_thread(stt_service.preload_model)
         if stt_service.model_ready:
@@ -170,6 +172,13 @@ async def handle_message(msg: IncomingMessage) -> BrainReply:
     t0 = time.time()
     log.info("user=%s type=%s content=%r message_id=%s", msg.user_id, msg.type, msg.content, msg.message_id)
     metrics.record_message(msg.type)
+
+    if is_blocked_user(msg.user_id):
+        metrics.record_request("/message", 200, time.time() - t0)
+        return BrainReply(
+            reply_text="This number cannot use this ordering chat right now. Please contact the restaurant directly.",
+            meta=BrainReplyMeta(stage="browsing"),
+        )
 
     if msg.type == "audio":
         try:

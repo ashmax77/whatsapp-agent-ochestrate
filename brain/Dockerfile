@@ -16,16 +16,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+# Lean deps (see requirements.docker.txt). Retry until PyPI cooperates.
+COPY requirements.docker.txt .
+RUN --mount=type=cache,target=/root/.cache/pip \
+    set -eux; \
+    for i in 1 2 3 4 5 6; do \
+      pip install --default-timeout 300 --upgrade 'pip>=25.1' && break; \
+      sleep 15; \
+    done; \
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do \
+      echo "pip install attempt $i"; \
+      pip install --resume-retries 50 --default-timeout 300 -r requirements.docker.txt && exit 0; \
+      echo "attempt $i failed; sleeping"; \
+      sleep 20; \
+    done; \
+    echo "All pip install attempts failed"; \
+    exit 1
 
-# Bake the default local speech model into the image so a fresh container
-# does not download it on the first voice note. Runtime STT_MODEL must match
-# this build arg unless the host can download another model.
+# Speech model bake is opt-in; lean images skip faster-whisper unless requirements.docker.txt includes it.
 ARG STT_MODEL=small
-RUN python -c "from faster_whisper import WhisperModel; WhisperModel('${STT_MODEL}', device='cpu', compute_type='int8')"
+ARG BAKE_STT=0
+RUN if [ "$BAKE_STT" = "1" ]; then \
+      python -c "from faster_whisper import WhisperModel; WhisperModel('${STT_MODEL}', device='cpu', compute_type='int8')"; \
+    else \
+      echo "Skipping Whisper bake (BAKE_STT=$BAKE_STT)"; \
+    fi
 
 # Copy application source code
 # Note: brain/.dockerignore explicitly excludes data/knowledge/internal/ per Decision D17

@@ -101,6 +101,43 @@ class TestOrderRepoPostgres(unittest.TestCase):
         self.assertIsNone(redacted.lat)
         self.assertIsNone(redacted.lng)
 
+    def test_customer_push_name_updates_on_repeat_and_conflict(self):
+        first = self.orders.get_or_create_customer("94770003333", push_name="Old Name")
+        updated = self.orders.get_or_create_customer("94770003333", push_name="New Name")
+        self.assertEqual(first.id, updated.id)
+        self.assertEqual(updated.push_name, "New Name")
+
+        kept = self.orders.get_or_create_customer("94770003333")
+        self.assertEqual(kept.push_name, "New Name")
+
+        names = []
+        errors = []
+
+        def _create(name: str) -> None:
+            try:
+                names.append(self.orders.get_or_create_customer("94770004444", push_name=name).push_name)
+            except Exception as exc:  # pragma: no cover - surfaced by the assertion below
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=_create, args=("Race A",)),
+            threading.Thread(target=_create, args=("Race B",)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(errors, [])
+        stored = self.orders.get_or_create_customer("94770004444")
+        self.assertIn(stored.push_name, {"Race A", "Race B"})
+        with self.orders._connect() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM customers WHERE user_id = %s",
+                ("94770004444",),
+            ).fetchone()
+        self.assertEqual(int(count["cnt"]), 1)
+
     def test_concurrent_orders_get_unique_numbers(self):
         created = []
         errors = []

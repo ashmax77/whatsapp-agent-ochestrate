@@ -1,5 +1,6 @@
 import http from 'node:http'
 import { config } from './config.js'
+import { maybeAlert } from './connectionHealth.js'
 import { sendTextToJid } from './sender.js'
 
 /**
@@ -28,8 +29,8 @@ export function startInternalServer(sock, logger) {
 
     if (req.method === 'GET' && req.url === '/health') {
       return sendJson(200, {
-        status: 'ok',
-        whatsappConnected: Boolean(currentSock),
+        ...maybeAlert(logger),
+        gateway: 'baileys',
       })
     }
 

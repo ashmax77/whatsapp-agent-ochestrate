@@ -115,26 +115,13 @@ class OrderRepo:
     def get_or_create_customer(self, user_id: str, push_name: Optional[str] = None) -> Customer:
         now_iso = clock.now().isoformat()
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM customers WHERE user_id = %s", (user_id,)).fetchone()
-            if row:
-                if push_name and push_name != row["push_name"]:
-                    conn.execute(
-                        "UPDATE customers SET push_name = %s WHERE id = %s",
-                        (push_name, row["id"]),
-                    )
-                    conn.commit()
-                return Customer(
-                    id=row["id"],
-                    user_id=row["user_id"],
-                    push_name=push_name or row["push_name"],
-                    created_at=datetime.fromisoformat(row["created_at"]),
-                )
-
+            # Upsert so a concurrent first insert still stores the latest push_name.
             inserted = conn.execute(
                 """
                 INSERT INTO customers (user_id, push_name, created_at)
                 VALUES (%s, %s, %s)
-                ON CONFLICT (user_id) DO UPDATE SET user_id = EXCLUDED.user_id
+                ON CONFLICT (user_id) DO UPDATE
+                SET push_name = COALESCE(EXCLUDED.push_name, customers.push_name)
                 RETURNING *
                 """,
                 (user_id, push_name, now_iso),
@@ -143,7 +130,7 @@ class OrderRepo:
             return Customer(
                 id=inserted["id"],
                 user_id=inserted["user_id"],
-                push_name=push_name or inserted["push_name"],
+                push_name=inserted["push_name"],
                 created_at=datetime.fromisoformat(inserted["created_at"]),
             )
 

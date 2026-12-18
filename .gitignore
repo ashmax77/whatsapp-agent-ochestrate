@@ -28,6 +28,7 @@ brain/*/*/__pycache__/
 # Virtual Environments
 .venv/
 brain/.venv/
+brain/wheelhouse/
 env/
 venv/
 ENV/
@@ -56,6 +57,6 @@ plan.md
 brain/eval/reports/*
 !brain/eval/reports/baseline.json
 
-# Documentation (user requested to ignore docs folder when committing)
-docs/
-docs/**
+# Documentation: keep the operations runbook in the repository
+docs/*
+!docs/runbook.md

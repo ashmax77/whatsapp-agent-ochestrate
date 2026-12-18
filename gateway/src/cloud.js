@@ -9,6 +9,13 @@ import http from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { config } from './config.js'
 import { askBrain } from './brainClient.js'
+import {
+  maybeAlert,
+  setWhatsAppConnected,
+  startConnectionMonitor,
+  stopConnectionMonitor,
+} from './connectionHealth.js'
+import { assertInternalSecret } from './internalSecret.js'
 
 function splitLongReply(text, maxChars = config.maxReplyChars) {
   if (!text || text.length <= maxChars) return [text]
@@ -78,17 +85,25 @@ export function createCloudGateway(overrides = {}) {
   let internalServer = null
 
   async function graphFetch(path, init = {}) {
-    const response = await fetch(`${options.graphBaseUrl}${path}`, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${options.accessToken}`,
-        ...(init.headers || {}),
-      },
-    })
+    let response
+    try {
+      response = await fetch(`${options.graphBaseUrl}${path}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${options.accessToken}`,
+          ...(init.headers || {}),
+        },
+      })
+    } catch (err) {
+      setWhatsAppConnected(false)
+      throw err
+    }
     if (!response.ok) {
       const body = await response.text()
+      setWhatsAppConnected(false)
       throw new Error(`Graph API ${response.status}: ${body}`)
     }
+    setWhatsAppConnected(true)
     return response
   }
 
@@ -139,8 +154,10 @@ export function createCloudGateway(overrides = {}) {
       headers: { Authorization: `Bearer ${options.accessToken}` },
     })
     if (!audioRes.ok) {
+      setWhatsAppConnected(false)
       throw new Error(`Graph media download failed: ${audioRes.status}`)
     }
+    setWhatsAppConnected(true)
     const buffer = Buffer.from(await audioRes.arrayBuffer())
     return { buffer, byteLength: buffer.length }
   }
@@ -243,7 +260,7 @@ export function createCloudGateway(overrides = {}) {
   function handleWebhook(req, res) {
     const url = new URL(req.url, 'http://127.0.0.1')
     if (req.method === 'GET' && url.pathname === '/health') {
-      return sendJson(res, 200, { status: 'ok', gateway: 'cloud' })
+      return sendJson(res, 200, { ...maybeAlert(), gateway: 'cloud' })
     }
     if (req.method === 'GET' && url.pathname === '/webhook') {
       const mode = url.searchParams.get('hub.mode')
@@ -295,7 +312,7 @@ export function createCloudGateway(overrides = {}) {
   async function handleInternal(req, res) {
     const url = new URL(req.url, 'http://127.0.0.1')
     if (req.method === 'GET' && url.pathname === '/health') {
-      return sendJson(res, 200, { status: 'ok', whatsappConnected: true, gateway: 'cloud' })
+      return sendJson(res, 200, { ...maybeAlert(), gateway: 'cloud' })
     }
     if (req.method === 'POST' && url.pathname === '/send') {
       if (!options.internalSecret || req.headers['x-internal-secret'] !== options.internalSecret) {
@@ -341,11 +358,14 @@ export function createCloudGateway(overrides = {}) {
 
   return {
     async start() {
+      assertInternalSecret(options.internalSecret)
       if (!options.verifyToken || !options.appSecret || !options.accessToken || !options.phoneNumberId) {
         throw new Error(
           'Cloud gateway requires WHATSAPP_VERIFY_TOKEN, WHATSAPP_APP_SECRET, WHATSAPP_ACCESS_TOKEN, and WHATSAPP_PHONE_NUMBER_ID'
         )
       }
+      setWhatsAppConnected(true)
+      startConnectionMonitor()
       webhookServer = http.createServer(handleWebhook)
       internalServer = http.createServer((req, res) => {
         handleInternal(req, res).catch((err) => {
@@ -359,6 +379,8 @@ export function createCloudGateway(overrides = {}) {
       return { webhookPort, internalPort }
     },
     async stop() {
+      stopConnectionMonitor()
+      setWhatsAppConnected(false)
       await close(webhookServer)
       await close(internalServer)
       webhookServer = null

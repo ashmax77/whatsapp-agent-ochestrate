@@ -71,6 +71,10 @@ class Settings(BaseModel):
         self.TTS_PROVIDER = os.getenv("TTS_PROVIDER", "gemini")
         self.TTS_MODEL = os.getenv("TTS_MODEL", "gemini-3.8-flash-lite-tts")
         self.TTS_VOICE = os.getenv("TTS_VOICE", "Kore")
+        self.INTERNAL_SECRET = os.getenv("INTERNAL_SECRET", "pizza-internal-dev-secret")
+        self.APP_ENV = os.getenv("APP_ENV", "development")
+        self.BLOCKED_USER_IDS = os.getenv("BLOCKED_USER_IDS", "")
+        self.MAX_CART_LINES = int(os.getenv("MAX_CART_LINES", "20"))
 
     PROJECT_NAME: str = "Pizza Hut WhatsApp Multi-Agent Brain"
     
@@ -206,6 +210,9 @@ class Settings(BaseModel):
     INTERNAL_SECRET: str = Field(
         default_factory=lambda: os.getenv("INTERNAL_SECRET", "pizza-internal-dev-secret")
     )
+    APP_ENV: str = Field(default_factory=lambda: os.getenv("APP_ENV", "development"))
+    BLOCKED_USER_IDS: str = Field(default_factory=lambda: os.getenv("BLOCKED_USER_IDS", ""))
+    MAX_CART_LINES: int = Field(default_factory=lambda: int(os.getenv("MAX_CART_LINES", "20")))
     HANDOFF_DURATION_HOURS: int = Field(
         default_factory=lambda: int(os.getenv("HANDOFF_DURATION_HOURS", "2"))
     )

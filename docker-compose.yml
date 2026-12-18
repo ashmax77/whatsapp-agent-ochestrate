@@ -23,6 +23,8 @@ services:
     build:
       context: ./brain
       dockerfile: Dockerfile
+      args:
+        BAKE_STT: ${BAKE_STT:-1}
     container_name: pizza_brain
     restart: unless-stopped
     ports:

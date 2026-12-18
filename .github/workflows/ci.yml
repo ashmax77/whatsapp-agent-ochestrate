@@ -67,17 +67,12 @@ jobs:
           HF_HUB_OFFLINE: "1"
         run: python -m unittest discover -s tests -v
 
-      - name: 3. Verify Deterministic Tools Evaluation Suite
+      - name: 3. Run All Evaluation Suites
         env:
           HF_HUB_OFFLINE: "1"
-        run: python -m eval.run --suite tools --offline
+        run: python -m eval.run --suite all --offline
 
-      - name: 4. Verify End-to-End Conversation Scenarios
-        env:
-          HF_HUB_OFFLINE: "1"
-        run: python -m eval.run --suite conversation --offline
-
-      - name: 5. Verify Privacy Data Retention Logic
+      - name: 4. Verify Privacy Data Retention Logic
         run: python -m app.db.retention --dry-run
 
       - name: Upload Evaluation Reports
@@ -117,13 +112,15 @@ jobs:
           node --check src/media.js
           node --check src/sender.js
           node --check src/cloud.js
+          node --check src/connectionHealth.js
+          node --check src/internalSecret.js
           node --check meta_cloud_adapter_example.js
 
       - name: Run Cloud API gateway contract tests
         run: npm test
 
   docker-ci:
-    name: Docker Configuration Validation
+    name: Docker Image Build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -136,3 +133,6 @@ jobs:
 
       - name: Validate Docker Compose Configuration
         run: docker compose config
+
+      - name: Build Docker Images
+        run: docker compose build

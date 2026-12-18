@@ -1,10 +1,23 @@
 from typing import Any, Dict, Optional
+from app.config import settings
 from app.state.session import CartLine, Session
 from app.services.menu_repo import MenuRepo, menu_repo
 from app.services import pricing
 
 MIN_QTY = 1
 MAX_QTY = 20
+
+
+def _ensure_cart_line_capacity(session: Session) -> Optional[Dict[str, Any]]:
+    settings.refresh_from_env()
+    limit = settings.MAX_CART_LINES
+    if len(session.cart) >= limit:
+        return {
+            "ok": False,
+            "error": "CART_LINE_LIMIT",
+            "message": f"A cart can contain at most {limit} lines.",
+        }
+    return None
 
 
 def _ensure_editable_stage(session: Session) -> Optional[Dict[str, Any]]:
@@ -105,6 +118,9 @@ def cart_add_item(
             break
 
     if not merged:
+        capacity_err = _ensure_cart_line_capacity(session)
+        if capacity_err:
+            return capacity_err
         session.cart.append(new_line)
 
     session.invalidate_summary()
@@ -181,6 +197,9 @@ def cart_add_combo(
             break
 
     if not merged:
+        capacity_err = _ensure_cart_line_capacity(session)
+        if capacity_err:
+            return capacity_err
         session.cart.append(new_line)
 
     session.invalidate_summary()

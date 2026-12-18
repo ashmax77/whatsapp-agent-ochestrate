@@ -95,6 +95,15 @@ after(async () => {
   graph.close()
 })
 
+test('reports the real Cloud API connection state', async () => {
+  const health = await request(internalPort, { method: 'GET', path: '/health' })
+  assert.equal(health.status, 200)
+  const body = JSON.parse(health.body)
+  assert.equal(body.whatsappConnected, true)
+  assert.equal(body.alert, false)
+  assert.equal(body.gateway, 'cloud')
+})
+
 test('verifies the Meta webhook challenge', async () => {
   const ok = await request(webhookPort, {
     method: 'GET',

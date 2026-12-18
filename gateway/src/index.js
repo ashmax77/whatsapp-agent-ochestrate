@@ -9,6 +9,8 @@ import { config } from './config.js'
 import { askBrain } from './brainClient.js'
 import { downloadAudio, sendVoiceNote } from './media.js'
 import { startInternalServer, setActiveSocket } from './internalServer.js'
+import { setWhatsAppConnected, startConnectionMonitor } from './connectionHealth.js'
+import { assertInternalSecret } from './internalSecret.js'
 
 const logger = pino({ level: 'info' })
 
@@ -59,6 +61,9 @@ function splitLongReply(text, maxChars = config.maxReplyChars) {
 }
 
 async function start() {
+  assertInternalSecret(config.internalSecret)
+  startConnectionMonitor(logger)
+  setWhatsAppConnected(false)
   const { state, saveCreds } = await useMultiFileAuthState(config.authDir)
   const { version } = await fetchLatestBaileysVersion()
 
@@ -78,8 +83,12 @@ async function start() {
       console.log('Scan this QR with WhatsApp > Linked devices:')
       qrcode.generate(qr, { small: true })
     }
-    if (connection === 'open') logger.info('WhatsApp connected ✅')
+    if (connection === 'open') {
+      setWhatsAppConnected(true)
+      logger.info('WhatsApp connected ✅')
+    }
     if (connection === 'close') {
+      setWhatsAppConnected(false)
       const code = lastDisconnect?.error?.output?.statusCode
       const loggedOut = code === DisconnectReason.loggedOut
       logger.warn({ code }, 'Connection closed')
