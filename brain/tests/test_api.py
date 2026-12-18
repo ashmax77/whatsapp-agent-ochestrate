@@ -62,7 +62,7 @@ class TestBrainAPI(unittest.TestCase):
     def test_readiness_fails_when_required_redis_is_unreachable(self):
         from app.main import health_ready
 
-        with patch("app.main.settings.REDIS_URL", "redis://127.0.0.1:1/0"):
+        with patch("app.main.settings.REDIS_URL", "redis://localhost:1/0"):
             response = health_ready()
         self.assertEqual(response.status_code, 503)
         self.assertIn(b"error", response.body)

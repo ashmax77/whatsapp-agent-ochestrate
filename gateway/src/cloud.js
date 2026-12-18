@@ -258,7 +258,7 @@ export function createCloudGateway(overrides = {}) {
   }
 
   function handleWebhook(req, res) {
-    const url = new URL(req.url, 'http://127.0.0.1')
+    const url = new URL(req.url, 'http://localhost')
     if (req.method === 'GET' && url.pathname === '/health') {
       return sendJson(res, 200, { ...maybeAlert(), gateway: 'cloud' })
     }
@@ -310,7 +310,7 @@ export function createCloudGateway(overrides = {}) {
   }
 
   async function handleInternal(req, res) {
-    const url = new URL(req.url, 'http://127.0.0.1')
+    const url = new URL(req.url, 'http://localhost')
     if (req.method === 'GET' && url.pathname === '/health') {
       return sendJson(res, 200, { ...maybeAlert(), gateway: 'cloud' })
     }

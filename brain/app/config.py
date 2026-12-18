@@ -122,7 +122,7 @@ class Settings(BaseModel):
     DATABASE_URL: str = Field(
         default_factory=lambda: os.getenv(
             "DATABASE_URL",
-            "postgresql://pizza_hut@127.0.0.1:5433/pizza_hut",
+            "postgresql://pizza_hut@localhost:5433/pizza_hut",
         )
     )
     KB_PATH: Path = DATA_DIR / "knowledge"
@@ -205,7 +205,7 @@ class Settings(BaseModel):
 
     # Phase 7: Escalation, Post-Order & Per-Branch Staff Notifications
     GATEWAY_INTERNAL_URL: str = Field(
-        default_factory=lambda: os.getenv("GATEWAY_INTERNAL_URL", "http://127.0.0.1:3001")
+        default_factory=lambda: os.getenv("GATEWAY_INTERNAL_URL", "http://localhost:3001")
     )
     INTERNAL_SECRET: str = Field(
         default_factory=lambda: os.getenv("INTERNAL_SECRET", "pizza-internal-dev-secret")

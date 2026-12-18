@@ -114,7 +114,7 @@ System prompts are strictly versioned in `brain/app/agents/prompts/`:
 
 ## 5. Local Postgres
 
-Orders, handoffs, and message logs live in local Postgres. `DATABASE_URL` must use a local host (`127.0.0.1`, `localhost`, or the Compose service name `postgres`).
+Orders, handoffs, and message logs live in local Postgres. `DATABASE_URL` must use a local host (`localhost` or the Compose service name `postgres`).
 
 ```bash
 cd brain
@@ -126,11 +126,11 @@ On first start, an empty Postgres database imports `data/orders.db` if that SQLi
 
 ## 6. Monitoring & Health Probes
 
-- **Liveness Probe**: `GET http://127.0.0.1:8000/health` (returns `{"status": "ok"}`)
-- **Readiness Probe**: `GET http://127.0.0.1:8000/health/ready` (HTTP 503 unless Postgres, LLM configuration, and Redis when `REDIS_URL` is set are ready)
-- **Extended Probe**: `GET http://127.0.0.1:8000/health/extended` (same checks, plus STT and uptime)
-- **Telemetry Metrics**: `GET http://127.0.0.1:8000/metrics` (Prometheus exposition format)
-- **Gateway Health**: `GET http://127.0.0.1:3001/health` reports the real WhatsApp connection state in `whatsappConnected`. A socket object alone is not treated as connected. If the connection stays down for more than 5 minutes, the gateway logs an alert and sets `alert` to `true`.
+- **Liveness Probe**: `GET http://localhost:8000/health` (returns `{"status": "ok"}`)
+- **Readiness Probe**: `GET http://localhost:8000/health/ready` (HTTP 503 unless Postgres, LLM configuration, and Redis when `REDIS_URL` is set are ready)
+- **Extended Probe**: `GET http://localhost:8000/health/extended` (same checks, plus STT and uptime)
+- **Telemetry Metrics**: `GET http://localhost:8000/metrics` (Prometheus exposition format)
+- **Gateway Health**: `GET http://localhost:3001/health` reports the real WhatsApp connection state in `whatsappConnected`. A socket object alone is not treated as connected. If the connection stays down for more than 5 minutes, the gateway logs an alert and sets `alert` to `true`.
 
 ## 7. Clean-machine verification
 
@@ -140,5 +140,5 @@ From a fresh checkout:
 2. Start local Postgres and apply migrations: `python -m app.db.migrate`.
 3. Validate and, if needed, rebuild the knowledge index: `python -m app.rag.validate_kb` and `python -m app.rag.ingest --local`.
 4. Start the brain and confirm `GET /health` is live and `GET /health/ready` reports database and LLM status.
-5. Start the gateway. Before the QR scan, `GET http://127.0.0.1:3001/health` must report `whatsappConnected: false`. After pairing, it must report `true`.
+5. Start the gateway. Before the QR scan, `GET http://localhost:3001/health` must report `whatsappConnected: false`. After pairing, it must report `true`.
 6. Run `python -m eval.run --suite all --offline` and `docker compose build`.

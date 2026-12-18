@@ -63,7 +63,7 @@ export function startInternalServer(sock, logger) {
     return sendJson(404, { ok: false, error: 'NOT_FOUND' })
   })
 
-  serverInstance.listen(config.internalPort, '127.0.0.1', () => {
+  serverInstance.listen(config.internalPort, 'localhost', () => {
     logger?.info(
       { port: config.internalPort },
       'Gateway internal notification server listening'

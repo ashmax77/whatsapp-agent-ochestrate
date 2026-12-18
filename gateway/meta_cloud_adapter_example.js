@@ -17,7 +17,7 @@ app.use(express.json({
 }));
 
 const PORT = process.env.PORT || 3000;
-const BRAIN_URL = process.env.BRAIN_URL || 'http://127.0.0.1:8000';
+const BRAIN_URL = process.env.BRAIN_URL || 'http://localhost:8000';
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || 'pizza_verify_token_123';
 const APP_SECRET = process.env.WHATSAPP_APP_SECRET || '';
 const ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN || '';

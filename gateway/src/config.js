@@ -2,7 +2,7 @@ import 'dotenv/config'
 import { resolveInternalSecret } from './internalSecret.js'
 
 export const config = {
-  brainUrl: process.env.BRAIN_URL ?? 'http://127.0.0.1:8000',
+  brainUrl: process.env.BRAIN_URL ?? 'http://localhost:8000',
   brainTimeoutMs: Number(process.env.BRAIN_TIMEOUT_MS ?? 90000),
   authDir: 'auth_state',
   maxAudioSeconds: Number(process.env.MAX_AUDIO_SECONDS ?? 60),

@@ -187,7 +187,9 @@ class TestOrderRepoPostgres(unittest.TestCase):
         from app.config import settings
 
         self.assertTrue(settings.DATABASE_URL.startswith("postgresql://"))
-        self.assertIn("127.0.0.1", settings.DATABASE_URL)
+        self.assertTrue(
+            "localhost" in settings.DATABASE_URL or "127.0.0.1" in settings.DATABASE_URL
+        )
         repo = OrderRepo()
         with repo._connect() as conn:
             backend = conn.execute("SELECT current_database() AS name").fetchone()

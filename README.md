@@ -151,14 +151,14 @@ python -m app.rag.validate_kb
 python -m app.rag.ingest --local
 
 # Start local Postgres, then the Brain
-# Windows: the project cluster listens on 127.0.0.1:5433
+# Windows: the project cluster listens on localhost:5433
 # "C:\Program Files\PostgreSQL\18\bin\pg_ctl.exe" -D data/pg -o "-p 5433 -c listen_addresses=127.0.0.1" start
 python -m app.db.migrate
 
 # Start the Brain server using startup script
 start.bat
 # Or run uvicorn directly:
-# uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+# uvicorn app.main:app --host localhost --port 8000 --reload
 ```
 
 #### 2. Setup & Start the Node.js Gateway
@@ -187,7 +187,7 @@ Scan the terminal QR code using WhatsApp (**Settings > Linked Devices > Link a D
 
 The Gateway communicates with the Brain via HTTP JSON:
 
-- **Endpoint**: `POST http://127.0.0.1:8000/message`
+- **Endpoint**: `POST http://localhost:8000/message`
 - **Request (`IncomingMessage`)**:
   ```json
   {
@@ -251,9 +251,9 @@ python -m eval.run --suite conversation --offline
 - **Prometheus Metrics (`GET /metrics`)**:
   Exposes real-time request counters, turn latency percentiles (p50, p95, p99), tool execution counts, error rates, handoffs, and branch order distribution:
   ```bash
-  curl http://127.0.0.1:8000/metrics
+  curl http://localhost:8000/metrics
   # Or request JSON format:
-  curl http://127.0.0.1:8000/metrics?format=json
+  curl http://localhost:8000/metrics?format=json
   ```
 - **Liveness Probe (`GET /health`)**:
   Returns `{"status": "ok"}` while the brain process is running.
@@ -262,8 +262,8 @@ python -m eval.run --suite conversation --offline
 - **Extended Health Probes (`GET /health/extended`)**:
   Reports the same readiness checks, plus session store status, local speech-model readiness, and system uptime:
   ```bash
-  curl http://127.0.0.1:8000/health/ready
-  curl http://127.0.0.1:8000/health/extended
+  curl http://localhost:8000/health/ready
+  curl http://localhost:8000/health/extended
   ```
 - **Gateway Health (`GET /health` on port 3001)**:
   Reports the real WhatsApp connection in `whatsappConnected`. If that connection stays down for more than 5 minutes, the gateway logs an alert and returns `alert: true`.
@@ -287,7 +287,7 @@ In strict compliance with [`data/knowledge/policies/privacy-policy.md`](./brain/
 - **Right-to-be-Forgotten API (`POST /admin/forget`)**:
   Allows staff to instantly erase customer chat history, anonymize delivery addresses on past orders, and reset active sessions:
   ```bash
-  curl -X POST http://127.0.0.1:8000/admin/forget \
+  curl -X POST http://localhost:8000/admin/forget \
     -H "Content-Type: application/json" \
     -H "X-Internal-Secret: change-me" \
     -d '{"user_id": "94771234567"}'

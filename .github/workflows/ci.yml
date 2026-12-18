@@ -32,7 +32,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql://pizza_hut:pizza_hut@127.0.0.1:5432/pizza_hut
+      DATABASE_URL: postgresql://pizza_hut:pizza_hut@localhost:5432/pizza_hut
     defaults:
       run:
         working-directory: brain

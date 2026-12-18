@@ -13,14 +13,14 @@ function sign(body) {
 
 function listen(server) {
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve(server.address().port))
+    server.listen(0, 'localhost', () => resolve(server.address().port))
   })
 }
 
 function request(port, { method, path, headers = {}, body }) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { hostname: '127.0.0.1', port, method, path, headers },
+      { hostname: 'localhost', port, method, path, headers },
       (res) => {
         const chunks = []
         res.on('data', (chunk) => chunks.push(chunk))
@@ -60,7 +60,7 @@ const graph = http.createServer(async (req, res) => {
     body: Buffer.concat(chunks).toString('utf8'),
   })
   res.writeHead(200, { 'Content-Type': 'application/json' })
-  res.end(JSON.stringify({ messages: [{ id: 'wamid.OUT' }], url: 'http://127.0.0.1/unused' }))
+  res.end(JSON.stringify({ messages: [{ id: 'wamid.OUT' }], url: 'http://localhost/unused' }))
 })
 
 let brainPort
@@ -73,8 +73,8 @@ before(async () => {
   brainPort = await listen(brain)
   graphPort = await listen(graph)
   gateway = createCloudGateway({
-    brainUrl: `http://127.0.0.1:${brainPort}`,
-    graphBaseUrl: `http://127.0.0.1:${graphPort}`,
+    brainUrl: `http://localhost:${brainPort}`,
+    graphBaseUrl: `http://localhost:${graphPort}`,
     verifyToken: 'verify-me',
     appSecret: APP_SECRET,
     accessToken: 'graph-token',
@@ -82,7 +82,7 @@ before(async () => {
     internalSecret: INTERNAL_SECRET,
     webhookPort: 0,
     internalPort: 0,
-    host: '127.0.0.1',
+    host: 'localhost',
   })
   const ports = await gateway.start()
   webhookPort = ports.webhookPort
