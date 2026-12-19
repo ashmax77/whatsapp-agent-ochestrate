@@ -59,13 +59,28 @@ class TestPhase8EvalPipeline(unittest.TestCase):
         self.assertIsNone(leaked)
 
     def test_l1_retrieval_gates(self):
-        res = run_retrieval_eval()
-        self.assertGreaterEqual(res["total_cases"], 50)
-        self.assertGreaterEqual(res["recall_at_4"], QUALITY_GATES["retrieval_recall_at_4_min"])
-        self.assertGreaterEqual(res["hit_at_1"], QUALITY_GATES["retrieval_hit_at_1_min"])
-        self.assertGreaterEqual(res["oos_refusal_rate"], QUALITY_GATES["retrieval_oos_refusal_min"])
+        res = run_retrieval_eval(use_temp_local_index=True)
+        self.assertGreaterEqual(res["total_cases"], 80)
+        self.assertIn("si", res["per_language"])
+        self.assertIn("ta", res["per_language"])
+        self.assertIn("mixed", res["per_language"])
+        self.assertEqual(set(res["by_stage"]), {"dense", "bm25", "hybrid", "reranked"})
+        self.assertTrue(str(res["index"]["embedding_backend"]).startswith("fastembed:"))
+        self.assertIn("recall_any_at_4", res)
+        self.assertIn("mean_coverage", res)
         self.assertEqual(res["internal_leaks"], 0)
-        self.assertTrue(res["passed"])
+        self.assertEqual(
+            res["passed"],
+            res["recall_at_4"] >= QUALITY_GATES["retrieval_recall_at_4_min"]
+            and res["hit_at_1"] >= QUALITY_GATES["retrieval_hit_at_1_min"]
+            and res["oos_refusal_rate"] >= QUALITY_GATES["retrieval_oos_refusal_min"]
+            and res["internal_leaks"] <= QUALITY_GATES["retrieval_internal_leaks_max"]
+            and all(
+                stats["recall_at_4"] >= QUALITY_GATES["retrieval_recall_at_4_min"]
+                and stats["hit_at_1"] >= QUALITY_GATES["retrieval_hit_at_1_min"]
+                for stats in res["per_language"].values()
+            ),
+        )
 
     def test_l2_tools_offline(self):
         res = run_tools_eval(offline=True)

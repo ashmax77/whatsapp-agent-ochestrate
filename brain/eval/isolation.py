@@ -33,7 +33,7 @@ from app.state.memory_store import MemorySessionStore
 # Section 12.7 Quality Gates
 QUALITY_GATES: Dict[str, Any] = {
     "retrieval_recall_at_4_min": 0.90,
-    "retrieval_hit_at_1_min": 0.75,
+    "retrieval_hit_at_1_min": 0.90,
     "retrieval_oos_refusal_min": 0.95,
     "retrieval_internal_leaks_max": 0,
     "tools_accuracy_min": 0.92,

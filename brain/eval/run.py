@@ -132,7 +132,12 @@ def _render_summary_md(report: Dict[str, Any]) -> str:
     for name, res in report["suites"].items():
         mode = res.get("mode", "deterministic")
         if name == "retrieval":
-            key = f"recall@4={res['recall_at_4']}, hit@1={res['hit_at_1']}, oos={res['oos_refusal_rate']}, leaks={res['internal_leaks']}"
+            index = res.get("index") or {}
+            key = (
+                f"recall@4={res['recall_at_4']}, hit@1={res['hit_at_1']}, oos={res['oos_refusal_rate']}, "
+                f"leaks={res['internal_leaks']}, backend={index.get('embedding_backend', '')}, "
+                f"index={index.get('index_path', '')}"
+            )
         elif name == "tools":
             key = f"sel={res['tool_selection_accuracy']}, args={res['argument_accuracy']}, state={res['state_match_rate']}, forbidden={res['forbidden_tool_violations']}"
         elif name == "conversation":
@@ -208,7 +213,7 @@ def run_eval(
     try:
         for s in suites_to_run:
             if s == "retrieval":
-                results[s] = run_retrieval_eval()
+                results[s] = run_retrieval_eval(use_temp_local_index=offline)
             elif s == "tools":
                 results[s] = run_tools_eval(offline=offline, repeats=repeats, telemetry=telemetry)
             elif s == "conversation":
