@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from app.agents.knowledge_agent import knowledge_agent
-from app.rag.embeddings import EmbeddingService, LOCAL_DIM
+from app.rag.embeddings import EmbeddingService
 from app.services.menu_repo import menu_repo
 
 
@@ -54,7 +54,7 @@ class TestFollowUpEmbeddings(unittest.TestCase):
 
         self.assertEqual(len(vectors), 2)
         self.assertEqual(len(vectors[0]), len(vectors[1]))
-        self.assertEqual(len(vectors[0]), LOCAL_DIM)
+        self.assertEqual(len(vectors[0]), len(service._fastembed_embed("Margherita pizza tomato")))
 
     def test_paraphrased_follow_up_still_resolves_when_api_embeddings_fail(self):
         calls = {"n": 0}
