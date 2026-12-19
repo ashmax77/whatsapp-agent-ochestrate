@@ -2,10 +2,12 @@ import json
 import shutil
 import time
 import unittest
+from unittest.mock import patch
 from tests.helpers import TempIndex
+from app.config import settings
 from app.rag.retriever import BM25Okapi, KnowledgeRetriever
 from app.rag.text import tokenize
-from app.rag.embeddings import embedding_service, LOCAL_BACKEND
+from app.rag.embeddings import EmbeddingService, embedding_service, LOCAL_BACKEND
 
 
 class TestRAGRetrieval(unittest.TestCase):
@@ -144,6 +146,26 @@ class TestManifestHotSwap(unittest.TestCase):
             self.assertEqual(r.index_path, first)
         finally:
             index.cleanup()
+
+
+class TestEmbeddingBackendSelection(unittest.TestCase):
+    def test_gemini_key_enables_api_embeddings_when_openai_keys_are_absent(self):
+        service = EmbeddingService(model_name="gemini-embedding-2")
+        with patch.object(type(settings), "refresh_from_env", return_value=None), patch.object(
+            settings, "OPENAI_API_KEY", ""
+        ), patch.object(
+            settings, "CODECRAFT_KEY", ""
+        ), patch.object(settings, "GEMINI_KEY", "test-gemini-key"):
+            self.assertTrue(service.api_available())
+
+    def test_api_embeddings_stay_unavailable_without_any_chat_key(self):
+        service = EmbeddingService(model_name="gemini-embedding-2")
+        with patch.object(type(settings), "refresh_from_env", return_value=None), patch.object(
+            settings, "OPENAI_API_KEY", ""
+        ), patch.object(
+            settings, "CODECRAFT_KEY", ""
+        ), patch.object(settings, "GEMINI_KEY", ""):
+            self.assertFalse(service.api_available())
 
 
 class TestBM25(unittest.TestCase):

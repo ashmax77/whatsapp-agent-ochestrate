@@ -17,6 +17,7 @@ An enterprise-grade, multi-agent conversational commerce assistant for Pizza Hut
 - [Overview & Key Features](#overview--key-features)
 - [Implementation Status & Roadmap](#implementation-status--roadmap)
 - [System Architecture](#system-architecture)
+  - [Tool Calling & Agent Orchestration](#tool-calling--agent-orchestration)
 - [Prerequisites](#prerequisites)
 - [Quick Start](#quick-start)
   - [Option A: Containerized Stack (Docker Compose)](#option-a-containerized-stack-docker-compose)
@@ -97,6 +98,16 @@ The solution is decoupled into two independent microservices interacting over HT
       |  Customer RAG Chunks|                          |  orders + handoffs |
       +--------------------+                           +--------------------+
 ```
+
+### Tool Calling & Agent Orchestration
+
+This system is custom tool calling and agent orchestration. The brain is a FastAPI service. Each customer turn runs through the central orchestrator, which calls the model with stage-filtered tool schemas, executes the returned function calls in Python, and continues until the model writes a final reply.
+
+The named agents are project modules with specific jobs:
+
+- **Knowledge agent** (`knowledge_agent.py`): rewrites follow-ups, retrieves documents, and writes a grounded answer.
+- **Order, delivery, and promo agents** (`order_agent.py`, `delivery_agent.py`, `promo_agent.py`): thin wrappers around deterministic tools. Cart, prices, and order placement stay in Python.
+- **Escalation agent and post-order agent** (`escalation_agent.py`, `post_order_agent.py`): handle handoff and staff commands. Staff commands such as `/orders` never enter the model loop.
 
 ---
 
@@ -367,7 +378,8 @@ pizza-agent/
     │   │   ├── order_agent.py          # Deterministic cart and order lifecycle agent
     │   │   ├── delivery_agent.py       # Branch and zone resolution agent
     │   │   ├── promo_agent.py          # Promo code application agent
-    │   │   └── escalation_agent.py     # Complaint detection and staff handoff agent
+    │   │   ├── escalation_agent.py     # Complaint detection and staff handoff agent
+    │   │   └── post_order_agent.py     # Staff commands and post-order notifications
     │   ├── tools/
     │   │   ├── registry.py             # Tool registry with state machine stage guards
     │   │   └── cli.py                  # Zero-LLM CLI demo harness (python -m app.tools.cli --demo)

@@ -20,7 +20,7 @@ import numpy as np
 from app.config import settings
 from app.state.session import Session
 from app.agents.base import BaseAgent
-from app.rag.embeddings import embedding_service
+from app.rag.embeddings import FASTEMBED_BACKEND, embedding_service
 from app.rag.retriever import retriever as default_retriever, Hit, KnowledgeRetriever
 from app.services.menu_repo import menu_repo, MenuItem
 from app.llm.client import llm_client as default_llm_client
@@ -77,6 +77,7 @@ class KnowledgeAgent(BaseAgent):
         )
         self.retriever = retriever or default_retriever
         self.llm = llm_client or default_llm_client
+        self._local_item_vectors: Dict[str, np.ndarray] = {}
 
     # ------------------------------------------------------------------
     # Step 2: memory (embedding-powered query rewriting & referent resolution)
@@ -129,41 +130,41 @@ class KnowledgeAgent(BaseAgent):
         if not context_text:
             return None
 
+        context_lower = context_text.lower()
+        mentioned_top = [
+            item for item in menu_items
+            if item.name and item.name.lower() in context_lower
+        ]
+        if mentioned_top:
+            rewritten = self._rewrite_with_items(question, mentioned_top[:3])
+            log.info("Resolved referent 'it' from named menu items: '%s' -> '%s'", question, rewritten)
+            return rewritten
+
         try:
-            ctx_vec = np.array(embedding_service.embed_text(context_text), dtype=np.float32)
-            ctx_norm = float(np.linalg.norm(ctx_vec))
-            if ctx_norm > 0:
-                ctx_vec = ctx_vec / ctx_norm
-            else:
-                return None
+            ctx_vec = self._local_unit_vector(context_text)
         except Exception as e:
             log.warning("Embedding context failed (%s). Skipping embedding referent resolution.", e)
             return None
+        if ctx_vec is None:
+            return None
 
         candidates = []
-        context_lower = context_text.lower()
         for item in menu_items:
             cat = getattr(item, "category", "")
             desc_txt = getattr(item, "description", "")
             desc = f"{item.name} {cat} {desc_txt}"
             try:
-                ivec = np.array(embedding_service.embed_text(desc), dtype=np.float32)
-                inorm = float(np.linalg.norm(ivec))
-                sim = float(np.dot(ctx_vec, ivec) / (ctx_norm * inorm)) if inorm > 0 else 0.0
+                ivec = self._cached_item_vector(desc)
+                if ivec is None or ivec.shape != ctx_vec.shape:
+                    sim = 0.0
+                else:
+                    sim = float(np.dot(ctx_vec, ivec))
             except Exception:
                 sim = 0.0
-
-            exact_mention = item.name.lower() in context_lower
-            # Strong boost for items explicitly mentioned in the recent dialogue turns
-            score = sim + (0.35 if exact_mention else 0.0)
-            candidates.append((item, score, exact_mention, sim))
+            candidates.append((item, sim))
 
         candidates.sort(key=lambda x: x[1], reverse=True)
-        mentioned_top = [c[0] for c in candidates if c[2]]
-
-        if mentioned_top:
-            target_items = mentioned_top[:3]
-        elif candidates and candidates[0][1] >= 0.20:
+        if candidates and candidates[0][1] >= 0.20:
             target_items = [candidates[0][0]]
         else:
             target_items = []
@@ -171,25 +172,43 @@ class KnowledgeAgent(BaseAgent):
         if not target_items:
             return None
 
+        rewritten = self._rewrite_with_items(question, target_items)
+        log.info("Resolved referent 'it' via embedding similarity: '%s' -> '%s'", question, rewritten)
+        return rewritten
+
+    def _local_unit_vector(self, text: str) -> Optional[np.ndarray]:
+        """Embed follow-up text locally so a live turn never waits on the API embedding loop."""
+        vec = np.array(embedding_service.embed_with_backend(text, FASTEMBED_BACKEND), dtype=np.float32)
+        norm = float(np.linalg.norm(vec))
+        if norm <= 0:
+            return None
+        return vec / norm
+
+    def _cached_item_vector(self, desc: str) -> Optional[np.ndarray]:
+        cached = self._local_item_vectors.get(desc)
+        if cached is not None:
+            return cached
+        vec = self._local_unit_vector(desc)
+        if vec is not None:
+            self._local_item_vectors[desc] = vec
+        return vec
+
+    @staticmethod
+    def _rewrite_with_items(question: str, target_items: List[Any]) -> str:
         names = [i.name for i in target_items]
         if len(names) == 1:
             target = target_items[0]
             name_str = f"{target.name} pizza" if getattr(target, "category", "") == "pizza" else target.name
             if FOLLOW_UP_PATTERN.search(question):
-                rewritten = FOLLOW_UP_PATTERN.sub(name_str, question, count=1)
-            else:
-                rewritten = f"{question.rstrip('?')} for {name_str}?"
-        else:
-            # Multiple items from recent context (e.g. list of vegetarian pizzas)
-            name_str = f"{', '.join(names[:-1])} and {names[-1]} pizzas"
-            if FOLLOW_UP_PATTERN.search(question):
-                q_mod = re.sub(r"^(is\s+)(it|that|this)", r"Are \2", question, flags=re.IGNORECASE)
-                rewritten = FOLLOW_UP_PATTERN.sub(name_str, q_mod, count=1)
-            else:
-                rewritten = f"{question.rstrip('?')} for {name_str}?"
+                return FOLLOW_UP_PATTERN.sub(name_str, question, count=1)
+            return f"{question.rstrip('?')} for {name_str}?"
 
-        log.info("Resolved referent 'it' via embedding similarity: '%s' -> '%s'", question, rewritten)
-        return rewritten
+        # Multiple items from recent context (e.g. list of vegetarian pizzas)
+        name_str = f"{', '.join(names[:-1])} and {names[-1]} pizzas"
+        if FOLLOW_UP_PATTERN.search(question):
+            q_mod = re.sub(r"^(is\s+)(it|that|this)", r"Are \2", question, flags=re.IGNORECASE)
+            return FOLLOW_UP_PATTERN.sub(name_str, q_mod, count=1)
+        return f"{question.rstrip('?')} for {name_str}?"
 
     def rewrite_query(
         self,

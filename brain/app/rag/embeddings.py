@@ -41,7 +41,9 @@ class EmbeddingService:
         return vec / norm
 
     def api_available(self) -> bool:
-        return bool(settings.OPENAI_API_KEY or settings.CODECRAFT_KEY) and not self._api_unavailable
+        settings.refresh_from_env()
+        has_key = bool(settings.OPENAI_API_KEY or settings.CODECRAFT_KEY or settings.GEMINI_KEY)
+        return has_key and not self._api_unavailable
 
     def _get_fastembed(self):
         if self._fastembed_model is None and not self._fastembed_unavailable:
@@ -122,7 +124,28 @@ class EmbeddingService:
         return self._fastembed_embed(clean_text)
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
-        return [self.embed_text(t) for t in texts]
+        """
+        Embeds many strings in one vector space.
+
+        A partial API failure must not leave some vectors in the API space and
+        the rest in the FastEmbed space. On any API error the whole batch is
+        embedded locally.
+        """
+        cleaned = [(text or "").strip() for text in texts]
+        if self.api_available():
+            try:
+                vectors = []
+                for text in cleaned:
+                    if not text:
+                        vectors.append([0.0] * LOCAL_DIM)
+                    else:
+                        vectors.append(self._embed_api(text))
+                return vectors
+            except Exception as e:
+                log.info("API embedding unavailable (%s). Switching the whole batch to FastEmbed.", e)
+                self._api_unavailable = True
+
+        return [self._fastembed_embed(text) if text else [0.0] * LOCAL_DIM for text in cleaned]
 
     def _local_fallback_embed(self, text: str, dim: int = LOCAL_DIM) -> List[float]:
         """
