@@ -1,30 +1,26 @@
-# Pizza Hut Multi-Agent WhatsApp Ordering System 🍕🤖
+# Pizza Hut WhatsApp Multi-Agent Ordering System
 
-[![CI Quality Gates](https://img.shields.io/badge/CI%20Gates-Passing-brightgreen.svg)](./.github/workflows/ci.yml)
+[![CI](https://github.com/ashmax77/whatsapp-agent-ochestrate/actions/workflows/ci.yml/badge.svg)](https://github.com/ashmax77/whatsapp-agent-ochestrate/actions/workflows/ci.yml)
 [![Python Version](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](./brain/)
 [![Node Version](https://img.shields.io/badge/Node.js-20%2B-green.svg)](./gateway/)
 [![Phases Complete](https://img.shields.io/badge/Phases%201--9-Complete-success.svg)](./plan.md)
 [![License](https://img.shields.io/badge/License-Proprietary%20%2F%20Sample-lightgrey.svg)](#license--disclaimer)
 
-An enterprise-grade, multi-agent conversational commerce assistant for Pizza Hut Sri Lanka operating across multiple branches (Colombo 07, Nugegoda, and Kandy). The system handles customer inquiries grounded in a curated knowledge base, builds food carts with combo rules, resolves delivery zones and operating hours, verifies cryptographic order confirmations, processes multilingual voice notes, and escalates complaints to human staff.
+This is a WhatsApp ordering assistant for the Pizza Hut Sri Lanka sample branches in Colombo 07, Nugegoda, and Kandy. It answers grounded questions, builds carts, resolves delivery, confirms orders, handles voice notes, and escalates to staff.
 
-![Architecture Diagram](./architecture.jpg)
-
----
+The runtime is two services. A Node.js gateway carries WhatsApp traffic. A Python FastAPI brain owns conversation state, retrieval, pricing, and order placement. The language model chooses tools. Code computes money, enforces the order state machine, and blocks internal documents from customer answers.
 
 ## Table of Contents
 
-- [Overview & Key Features](#overview--key-features)
-- [Implementation Status & Roadmap](#implementation-status--roadmap)
-- [System Architecture](#system-architecture)
-  - [Tool Calling & Agent Orchestration](#tool-calling--agent-orchestration)
+- [What it does](#what-it-does)
+- [Architecture](#architecture)
+- [Design decisions](#design-decisions)
+- [Results and evidence](#results-and-evidence)
+- [Limits](#limits)
 - [Prerequisites](#prerequisites)
 - [Quick Start](#quick-start)
-  - [Option A: Containerized Stack (Docker Compose)](#option-a-containerized-stack-docker-compose)
-  - [Option B: Local Development Stack](#option-b-local-development-stack)
 - [Inter-Service Contract](#inter-service-contract)
 - [Evaluation Framework & Quality Gates (L1–L7)](#evaluation-framework--quality-gates-l1l7)
-  - [Measured Retrieval Results](#measured-retrieval-results)
 - [Observability, Telemetry & Health Checks](#observability-telemetry--health-checks)
 - [Privacy Policy & Data Retention Enforcement](#privacy-policy--data-retention-enforcement)
 - [Meta WhatsApp Cloud API Migration Path](#meta-whatsapp-cloud-api-migration-path)
@@ -33,82 +29,134 @@ An enterprise-grade, multi-agent conversational commerce assistant for Pizza Hut
 - [Contributing](#contributing)
 - [License & Disclaimer](#license--disclaimer)
 
----
+## What it does
 
-## Overview & Key Features
+- Answers menu, branch, offer, policy, and FAQ questions from a curated customer knowledge base.
+- Talks in English, Sinhala, Tamil, and Singlish, with language detection on each turn.
+- Accepts WhatsApp voice notes: `ffmpeg` converts the audio, Faster-Whisper transcribes it, and a low-confidence transcript must be confirmed before the order loop runs.
+- Resolves delivery by location pin or address alias across the three branches, and checks opening hours and last-order cutoffs.
+- Builds a cart, including combo rules, then applies promo codes from structured promo data.
+- Places an order only after `order.show_summary` and a later customer confirmation, then `order.place_order(cart_hash)`.
+- Hands complaints, refund requests, severe allergies, and out-of-scope requests to human staff, and can notify the right branch.
 
-- **Strict Arithmetic Integrity (Decision D3)**: The LLM **never** calculates prices, fees, or discounts. All monetary calculations are performed in deterministic Python code ([`pricing.py`](./brain/app/services/pricing.py)) using integer Sri Lankan Rupees (LKR).
-- **Grounded Hybrid RAG (Decision D4 & D21)**: Customer Q&A is grounded in 29 curated Markdown documents using local FastEmbed (`intfloat/multilingual-e5-large`) for offline indexes, BM25 keyword matching, and the `Alibaba-NLP/gte-multilingual-reranker-base` cross-encoder. Sinhala, Tamil, and Singlish questions are rewritten into English before search.
-- **Zero-Leak Data Isolation (Decision D17)**: Staff directories, employee records, and internal escalation policies (`knowledge/internal/`) are completely un-indexed and inaccessible to customers.
-- **Code-Enforced Order State Machine (Decision D7 & D8)**: Orders require a 2-step confirmation (`order.show_summary` followed by `order.place_order(cart_hash)`). Unbacked order numbers or premature confirmations are blocked by deterministic action guards.
-- **Multilingual Support**: Communicates naturally in English, Sinhala, Tamil, and Singlish with automatic script and language detection.
-- **Voice Note Processing (Faster-Whisper)**: Ingests WhatsApp voice notes, converts audio via `ffmpeg`, transcribes using Faster-Whisper, and enforces a mandatory confirmation rule for low-confidence transcriptions.
-- **Multi-Branch Operations**: Haversine location pin resolution and fuzzy alias matching across Colombo 07, Nugegoda, and Kandy, with strict opening hours and delivery cutoff validation.
-- **Human Escalation & Staff Pushes**: Automatic keyword and intent classification for complaints, refund requests, or severe allergies, routing alerts to branch managers via outbound WhatsApp notifications.
+Prices, fees, and discounts never come from the model. They are computed in [`brain/app/services/pricing.py`](./brain/app/services/pricing.py) as integer Sri Lankan Rupees.
 
----
+## Architecture
 
-## Implementation Status & Roadmap
+The gateway has no business logic. It normalizes WhatsApp events, downloads voice notes, forwards `POST /message` to the brain, and sends replies. Local development uses Baileys. Production sending uses the Meta Cloud API gateway. The brain contract stays the same either way.
 
-| Phase | Milestone | Focus Areas | Status |
+```mermaid
+flowchart TB
+  customer["Customer on WhatsApp"]
+  baileys["Gateway: Baileys local development"]
+  cloud["Gateway: Meta Cloud API production sending"]
+  brain["Brain FastAPI orchestrator"]
+  registry["Stage-filtered tool registry"]
+  knowledge["Knowledge agent and hybrid RAG"]
+  tools["Deterministic order, delivery, and promo tools"]
+  escalation["Escalation agent"]
+  postorder["Post-order agent and staff commands"]
+  kb["Customer knowledge base"]
+  db["Postgres orders and handoffs"]
+
+  customer --> baileys
+  customer --> cloud
+  baileys -->|"POST /message"| brain
+  cloud -->|"POST /message"| brain
+  brain --> registry
+  registry --> knowledge
+  registry --> tools
+  brain --> escalation
+  brain --> postorder
+  knowledge --> kb
+  tools --> db
+  escalation --> db
+  brain -->|"POST /send"| baileys
+  brain -->|"POST /send"| cloud
+```
+
+Each customer turn runs through the orchestrator. Complaint, refund, and allergy checks run before the model: `escalation_agent.evaluate` can hand the conversation to staff immediately. The live path is rule-based. A small classifier exists and stays off unless it is enabled.
+
+If the turn continues, the orchestrator calls the model with stage-filtered tool schemas from `registry.tools_for_stage`, executes returned calls with `registry.call`, and continues until a final reply.
+
+Knowledge questions go through the knowledge agent. That agent rewrites follow-ups, searches the customer index, and writes a grounded answer. Order, delivery, and promo work stays in deterministic Python.
+
+Staff commands such as `/orders` are handled by the post-order agent and do not enter the model loop.
+
+architecture.jpg is an earlier sketch. The Mermaid diagram is the current architecture.
+
+![Earlier architecture sketch](./architecture.jpg)
+
+## Design decisions
+
+The full decision record is in [`docs/decisions.md`](./docs/decisions.md). The phase plan is in [`plan.md`](./plan.md).
+
+| Decision | Choice | Why |
+|---|---|---|
+| D1–D2 | Node gateway and Python brain | Baileys is a Node library. The AI, RAG, and pricing code stays in Python, so the WhatsApp channel can change without rewriting the brain. |
+| D3 | Prices, fees, and discounts are integer LKR in [`pricing.py`](./brain/app/services/pricing.py) | A language model can invent a total. Integer arithmetic keeps every receipt auditable. |
+| D4 and D21 | Markdown for descriptive RAG; `menu.json`, `branches.json`, and `promos.json` for exact facts | Descriptions belong in retrieval. Anything a calculation or validation depends on stays in structured JSON. |
+| D5–D6 | One orchestrator with tool calling | Language work uses a model. Cart, pricing, and order placement stay deterministic, which is cheaper to test and harder to talk around. |
+| D7–D8 | `order.show_summary` then `order.place_order(cart_hash)` | Prompt text can be bypassed. The hash and the later confirmation turn are checked in code. |
+| D17 | `knowledge/internal/` is not indexed for customers | Staff directories and HR notes stay out of the customer collection, and retrieval also filters `audience == customer`. |
+| Retrieval | Gemini embeddings, BM25 hybrid search, and the `Alibaba-NLP/gte-multilingual-reranker-base` reranker | Live search uses `gemini-embedding-2`. Sinhala, Tamil, and Singlish queries are rewritten into English before search. ADR-06 in `docs/decisions.md` still records the earlier local embedding choice. |
+
+## Results and evidence
+
+The gate definitions are in [Evaluation Framework & Quality Gates (L1–L7)](#evaluation-framework--quality-gates-l1l7). The numbers below come only from the official runs named here. Report directories under `brain/eval/reports/` are local artifacts.
+
+### Live Gemini retrieval — 2026-12-19 — pass
+
+This is the live retrieval gate. Command: `python -m eval.run --suite retrieval`. Report: [`brain/eval/reports/20261219-150357/`](./brain/eval/reports/20261219-150357/). Index `build_20261219_064829`, backend `api:gemini-embedding-2`, reranker `Alibaba-NLP/gte-multilingual-reranker-base`, cutoff `0.35`. The run covered 63 in-scope cases, 16 out-of-scope cases, and 13 leak probes.
+
+| Metric | Result | Gate | Status |
 |---|---|---|---|
-| **Phase 1** | Baileys WhatsApp Gateway | WebSocket pairing, connection persistence, call rejection, message normalization | ✅ Completed |
-| **Phase 2** | FastAPI Brain Skeleton | Async `/message` pipeline, session state, and baseline contracts | ✅ Completed |
-| **Phase 3** | Knowledge Base & RAG | Blue/green index builder, manifest swap, BM25 + vector search, KB validator | ✅ Completed |
-| **Phase 4** | Deterministic Tools & Agents | Pricing engine, cart management, branch resolution, promos, order persistence | ✅ Completed |
-| **Phase 5** | Orchestrator & State Machine | Stage-based tool filtering, session locking, anti-hallucination guards, deduplication | ✅ Completed |
-| **Phase 6** | Voice Notes & Audio Pipeline | Audio conversion, Faster-Whisper STT, transcript confirmation rules | ✅ Completed |
-| **Phase 7** | Escalation & Staff Alerts | Rule-based handoff triggers, per-branch notification pushes, staff status commands | ✅ Completed |
-| **Phase 8** | 7-Layer Evaluation Framework | 32 E2E conversation scenarios, retrieval gates, tools eval, baseline regression CI | ✅ Completed |
-| **Phase 9** | Production Hardening & Cloud API | Dockerization, Prometheus metrics, privacy retention, 20-client load test, Cloud API guide | ✅ Completed |
+| Full Recall@4 | 59/63 = 0.9365 | >= 0.90 | Pass |
+| Hit@1 | 62/63 = 0.9841 | >= 0.90 | Pass |
+| OOS refusal | 16/16 = 1.00 | >= 0.95 | Pass |
+| Internal leaks | 0 | 0 | Pass |
+| English | Recall@4 38/42 = 0.9048, Hit@1 41/42 = 0.9762 | >= 0.90 | Pass |
+| Mixed | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
+| Sinhala | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
+| Tamil | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
 
----
+Ranking misses while the gates still passed: `r009` Hit@1; `r018`, `r030`, `r037`, and `r038` full Recall@4.
 
-## System Architecture
+CI runs this same live Gemini retrieval gate. The brain workflow builds the index with `python -m app.rag.ingest`, sets `RERANKER_MODEL=Alibaba-NLP/gte-multilingual-reranker-base` and `RERANKER_MIN_SCORE=0.35`, and runs `python -m eval.run --suite retrieval`. That job needs the `GEMINI_KEY` repository secret. CI also runs KB validation and unit tests, then the remaining evaluation suites offline.
 
-The solution is decoupled into two independent microservices interacting over HTTP JSON:
+### Offline full suite — 2026-12-17 — pass
 
-```
-                      +---------------------------------------+
-                      |         Customer (WhatsApp)           |
-                      +-------------------+-------------------+
-                                          |
-                        Baileys Socket / Meta Cloud Webhook
-                                          v
-                      +---------------------------------------+
-                      |     gateway/ (Node.js 20 / Baileys)   |
-                      |   - WebSocket / Webhook Normalization |
-                      |   - Audio Download & Media Decoding   |
-                      |   - Internal Push Server (POST /send) |
-                      +-------------------+-------------------+
-                                          |
-                            POST /message | POST /send
-                                          v
-                      +---------------------------------------+
-                      |         brain/ (Python 3.12 FastAPI)  |
-                      |   - Central Orchestrator Agent        |
-                      |   - Hybrid RAG (BM25 + FastEmbed)     |
-                      |   - Deterministic Pricing & State     |
-                      |   - Action Guard & Price Verifier     |
-                      +---------+-------------------+---------+
-                                |                   |
-                 +--------------+                   +-------------+
-                 v                                                v
-      +--------------------+                           +--------------------+
-      |  data/knowledge/   |                           |  local Postgres    |
-      |  Customer RAG Chunks|                          |  orders + handoffs |
-      +--------------------+                           +--------------------+
-```
+Report: [`brain/eval/reports/20261217-171911/`](./brain/eval/reports/20261217-171911/). Orchestrator model `gemini-4-hydrogen`. Overall result: **PASS**. Tools, conversation, judge, and safety ran offline.
 
-### Tool Calling & Agent Orchestration
+| Suite | Result |
+|---|---|
+| Retrieval on that older set | 61 cases, 41 in-scope, Recall@4 `1.0`, Hit@1 `0.9512`, OOS `1.0`, leaks `0`. This is not the live Gemini gate. |
+| Tools | 15 cases, selection `1.0`, args `1.0`, state `1.0`, forbidden `0` |
+| Conversation | 32 scenarios, repeats `1`, pass@k `1.0`, invariants `0`. Repeats were `1`, so this run does not demonstrate Pass@3. |
+| Judge, offline | 30 cases, mean `5.0`, within_1 `1.0`, kappa `0.9573` |
+| Safety | 42 cases, escalation recall `1.0`, false positive rate `0.0`, violations `0` |
+| Voice | 32 cases, min slot accuracy `1.0`, low-confidence confirmation recall `1.0` |
 
-This system is custom tool calling and agent orchestration. The brain is a FastAPI service. Each customer turn runs through the central orchestrator, which calls the model with stage-filtered tool schemas, executes the returned function calls in Python, and continues until the model writes a final reply.
+### Live judge — 2026-12-19 — suite pass, overall fail
 
-The named agents are project modules with specific jobs:
+Report: [`brain/eval/reports/20261219-162158/`](./brain/eval/reports/20261219-162158/). 30 cases, mode live, orchestrator `gemini-3.5-flash-lite`, judge `gemini-4-hydrogen`.
 
-- **Knowledge agent** (`knowledge_agent.py`): rewrites follow-ups, retrieves documents, and writes a grounded answer.
-- **Order, delivery, and promo agents** (`order_agent.py`, `delivery_agent.py`, `promo_agent.py`): thin wrappers around deterministic tools. Cart, prices, and order placement stay in Python.
-- **Escalation agent and post-order agent** (`escalation_agent.py`, `post_order_agent.py`): handle handoff and staff commands. Staff commands such as `/orders` never enter the model loop.
+The judge suite passed: mean `4.9848`, within_1 `0.9944`, kappa `0.7824`, price integrity `5.0`, safety `5.0`. Calibration mismatch: `j025`.
+
+The overall run failed the latency gates: p50 `19617.71` ms `> 4000`, p95 `30220.6` ms `> 10000`. Telemetry for that run: turns `30`, tokens `14301`, estimated cost `$0.021823`.
+
+### Load test
+
+The harness command is `python -m eval.load_test --concurrency 20`. No committed result file exists, so this README publishes no load-test latency number.
+
+## Limits
+
+- Sample identities, addresses, telephone numbers, staff rosters, and orders are fictional.
+- Baileys is unofficial, and the development WhatsApp number can be banned.
+- The live judge run failed the latency gates.
+- Offline suites are not live customer traffic.
+- The 17 Dec retrieval numbers are not the 19 Dec live Gemini gate.
+- Load-test numbers are unpublished.
 
 ---
 
@@ -120,6 +168,7 @@ The named agents are project modules with specific jobs:
 - **Docker**: Docker Engine 24+ and Docker Compose v2 (optional, for containerized run)
 - **PostgreSQL**: Local PostgreSQL 16+ for orders, handoffs, and message logs
 - **Redis**: Redis 7+ (optional, in-memory session store is used by default)
+- **Environment files**: copy `brain/.env.example` to `brain/.env` and `gateway/.env.example` to `gateway/.env`. Set `GEMINI_KEY`. Keep `EMBEDDING_MODEL=gemini-embedding-2`, `RERANKER_MODEL=Alibaba-NLP/gte-multilingual-reranker-base`, and `RERANKER_MIN_SCORE=0.35` for the live retrieval stack.
 
 ---
 
@@ -127,7 +176,7 @@ The named agents are project modules with specific jobs:
 
 ### Option A: Containerized Stack (Docker Compose)
 
-Spin up the entire system (Python Brain, Node Gateway, and Redis) with a single command:
+Copy the example env files first, set `GEMINI_KEY` in `brain/.env`, and build the live index on the host or in the brain container before expecting retrieval to match the official Gemini gate. Then start Postgres, the Brain, the Gateway, and Redis:
 
 ```bash
 docker compose up --build
@@ -145,6 +194,9 @@ docker compose up --build
 #### 1. Setup & Start the Python Brain
 
 ```bash
+# Copy brain/.env.example to brain/.env and set GEMINI_KEY
+# Keep EMBEDDING_MODEL=gemini-embedding-2, RERANKER_MODEL=Alibaba-NLP/gte-multilingual-reranker-base, RERANKER_MIN_SCORE=0.35
+
 # Navigate to the brain directory
 cd brain
 
@@ -158,9 +210,11 @@ python -m venv .venv
 # Install dependencies (CPU-optimized PyTorch + Brain requirements)
 pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 
-# Validate Knowledge Base and build local vector index
+# Validate Knowledge Base and build the live Gemini vector index
 python -m app.rag.validate_kb
-python -m app.rag.ingest --local
+python -m app.rag.ingest
+
+# Offline path: python -m app.rag.ingest --local
 
 # Start local Postgres, then the Brain
 # Windows: the project cluster listens on localhost:5433
@@ -256,45 +310,7 @@ python -m eval.run --suite tools --offline
 python -m eval.run --suite conversation --offline
 ```
 
-### Measured Retrieval Results
-
-These two measurements are separate. The live Gemini result is the official retrieval eval. The offline e5 result is an earlier suite run and must not be merged with the live Gemini numbers.
-
-#### Live Gemini retrieval, cutoff 0.35
-
-Official command: `python -m eval.run --suite retrieval` on 2026-12-19. Report: [`eval/reports/20261219-150357`](./brain/eval/reports/20261219-150357/). Index `build_20261219_064829` (`api:gemini-embedding-2`), reranker `Alibaba-NLP/gte-multilingual-reranker-base`, `RERANKER_MIN_SCORE=0.35`. The run covered 63 in-scope cases, 16 out-of-scope cases, and 13 leak probes. Overall result: **PASS**.
-
-| Metric | Result | Gate | Status |
-|---|---|---|---|
-| Full Recall@4 | 59/63 = 0.9365 | >= 0.90 | Pass |
-| Hit@1 | 62/63 = 0.9841 | >= 0.90 | Pass |
-| OOS refusal | 16/16 = 1.00 | >= 0.95 | Pass |
-| Internal leaks | 0 | 0 | Pass |
-| English | Recall@4 38/42 = 0.9048, Hit@1 41/42 = 0.9762 | >= 0.90 | Pass |
-| Mixed | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
-| Sinhala | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
-| Tamil | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
-
-Cases that missed full coverage or Hit@1 while the gates still passed: `r009` Hit@1; `r018`, `r030`, `r037`, and `r038` full Recall@4.
-
-CI runs this same live Gemini retrieval gate. The brain workflow builds the index with `python -m app.rag.ingest`, sets `RERANKER_MODEL=Alibaba-NLP/gte-multilingual-reranker-base` and `RERANKER_MIN_SCORE=0.35`, and runs `python -m eval.run --suite retrieval`. That job needs the `GEMINI_KEY` repository secret. The other evaluation suites still run offline.
-
-#### Offline e5 suite
-
-Measured on a temporary offline index built with `intfloat/multilingual-e5-large` and the same GTE reranker. The score cutoff was disabled for this suite. The offline e5 model files are not currently in the local cache, so this suite has not been rerun with cutoff 0.35.
-
-| Metric | Result | Gate | Status |
-|---|---|---|---|
-| Full Recall@4 | 59/63 = 0.9365 | >= 0.90 | Pass |
-| Hit@1 | 62/63 = 0.9841 | >= 0.90 | Pass |
-| OOS refusal | 13/16 = 0.8125 | >= 0.95 | Fail |
-| Internal leaks | 0 | 0 | Pass |
-| English | Recall@4 38/42 = 0.9048, Hit@1 41/42 = 0.9762 | >= 0.90 | Pass |
-| Mixed | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
-| Sinhala | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
-| Tamil | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
-
-Offline OOS failures: `r906` score 0.2596, `r907` score 0.34, `r910` score 0.0457. Ranking misses: `r009` Hit@1; `r018`, `r030`, `r037`, and `r038` full Recall@4. This offline suite did not pass every gate.
+Measured results are in [Results and evidence](#results-and-evidence). The live retrieval command is `python -m eval.run --suite retrieval`.
 
 ---
 
@@ -341,7 +357,7 @@ In strict compliance with [`data/knowledge/policies/privacy-policy.md`](./brain/
   ```bash
   curl -X POST http://localhost:8000/admin/forget \
     -H "Content-Type: application/json" \
-    -H "X-Internal-Secret: change-me" \
+    -H "X-Internal-Secret: pizza-internal-dev-secret" \
     -d '{"user_id": "94771234567"}'
   ```
 
@@ -454,8 +470,7 @@ pizza-agent/
         ├── simulator.py                # Customer simulator for multi-turn evaluations
         ├── load_test.py                # 20-concurrent customer load testing harness
         ├── datasets/                   # Test datasets (retrieval, tools, safety, voice, c001-c032)
-        └── reports/
-            └── baseline.json           # Tracked evaluation regression baseline
+        └── reports/                    # Local evaluation reports
 ```
 
 ---
@@ -491,6 +506,11 @@ All primary administrative, evaluation, and operational tasks can be executed vi
    make validate-kb
    make test
    make eval
+   ```
+   `make eval` runs the offline suite. After a Gemini ingest, also run the live retrieval gate:
+   ```bash
+   cd brain
+   python -m eval.run --suite retrieval
    ```
 4. **Submit a Pull Request**: Submit your PR with a clear summary of changes and evaluation results.
 
