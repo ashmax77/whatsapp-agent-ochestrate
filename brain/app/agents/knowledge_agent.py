@@ -21,6 +21,7 @@ from app.config import settings
 from app.state.session import Session
 from app.agents.base import BaseAgent
 from app.rag.embeddings import FASTEMBED_BACKEND, embedding_service
+from app.rag.query_translate import translate_search_query
 from app.rag.retriever import retriever as default_retriever, Hit, KnowledgeRetriever
 from app.services.menu_repo import menu_repo, MenuItem
 from app.llm.client import llm_client as default_llm_client
@@ -176,9 +177,9 @@ class KnowledgeAgent(BaseAgent):
         log.info("Resolved referent 'it' via embedding similarity: '%s' -> '%s'", question, rewritten)
         return rewritten
 
-    def _local_unit_vector(self, text: str) -> Optional[np.ndarray]:
+    def _local_unit_vector(self, text: str, kind: str = "query") -> Optional[np.ndarray]:
         """Embed follow-up text locally so a live turn never waits on the API embedding loop."""
-        vec = np.array(embedding_service.embed_with_backend(text, FASTEMBED_BACKEND), dtype=np.float32)
+        vec = np.array(embedding_service.embed_with_backend(text, FASTEMBED_BACKEND, kind=kind), dtype=np.float32)
         norm = float(np.linalg.norm(vec))
         if norm <= 0:
             return None
@@ -188,7 +189,7 @@ class KnowledgeAgent(BaseAgent):
         cached = self._local_item_vectors.get(desc)
         if cached is not None:
             return cached
-        vec = self._local_unit_vector(desc)
+        vec = self._local_unit_vector(desc, kind="passage")
         if vec is not None:
             self._local_item_vectors[desc] = vec
         return vec
@@ -406,7 +407,7 @@ class KnowledgeAgent(BaseAgent):
             history = getattr(session, "history", None)
 
         # Step 2: memory (embedding-powered query rewriting)
-        search_query = self.rewrite_query(question, history, session=session)
+        search_query = translate_search_query(self.rewrite_query(question, history, session=session))
 
         # Step 3: Python answers counting / listing / price-threshold questions
         calculated = self.deterministic_answer(search_query)

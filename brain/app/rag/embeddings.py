@@ -1,6 +1,6 @@
 import logging
 import hashlib
-from typing import List, Optional
+from typing import Dict, List, Optional
 import numpy as np
 from app.config import settings
 from app.rag.text import tokenize
@@ -8,10 +8,12 @@ from app.rag.text import tokenize
 log = logging.getLogger("brain.embeddings")
 
 LOCAL_DIM = 384
-FASTEMBED_MODEL_NAME = "BAAI/bge-small-en-v1.5"
+# Offline index uses a multilingual model. The live Gemini index is unchanged.
+FASTEMBED_MODEL_NAME = "intfloat/multilingual-e5-large"
 FASTEMBED_BACKEND = f"fastembed:{FASTEMBED_MODEL_NAME}"
 HASH_BACKEND = f"local-hash-v2-{LOCAL_DIM}"
 LOCAL_BACKEND = FASTEMBED_BACKEND
+E5_MODEL_MARKERS = ("e5-", "multilingual-e5")
 
 
 class EmbeddingService:
@@ -27,7 +29,7 @@ class EmbeddingService:
     def __init__(self, model_name: Optional[str] = None):
         self.model_name = model_name or settings.EMBEDDING_MODEL
         self._api_unavailable = False
-        self._fastembed_model = None
+        self._fastembed_models: Dict[str, object] = {}
         self._fastembed_unavailable = False
 
     @property
@@ -45,22 +47,46 @@ class EmbeddingService:
         has_key = bool(settings.OPENAI_API_KEY or settings.CODECRAFT_KEY or settings.GEMINI_KEY)
         return has_key and not self._api_unavailable
 
-    def _get_fastembed(self):
-        if self._fastembed_model is None and not self._fastembed_unavailable:
+    def _model_name_from_backend(self, backend: str) -> str:
+        if backend.startswith("fastembed:"):
+            return backend.split(":", 1)[1] or FASTEMBED_MODEL_NAME
+        return FASTEMBED_MODEL_NAME
+
+    def _uses_e5_prefixes(self, model_name: str) -> bool:
+        lowered = model_name.lower()
+        return any(marker in lowered for marker in E5_MODEL_MARKERS)
+
+    def _get_fastembed(self, model_name: Optional[str] = None):
+        name = model_name or FASTEMBED_MODEL_NAME
+        if name not in self._fastembed_models and not self._fastembed_unavailable:
             try:
                 from fastembed import TextEmbedding
-                self._fastembed_model = TextEmbedding(model_name=FASTEMBED_MODEL_NAME)
-                log.info("Initialized high-performance FastEmbed model: %s", FASTEMBED_MODEL_NAME)
+                self._fastembed_models[name] = TextEmbedding(model_name=name)
+                log.info("Initialized high-performance FastEmbed model: %s", name)
             except Exception as e:
                 log.warning("FastEmbed unavailable (%s). Falling back to hash embedder.", e)
                 self._fastembed_unavailable = True
-        return self._fastembed_model
+        return self._fastembed_models.get(name)
 
-    def _fastembed_embed(self, text: str) -> List[float]:
-        model = self._get_fastembed()
+    def _fastembed_dim(self, model_name: Optional[str] = None) -> int:
+        model = self._get_fastembed(model_name)
+        if model is None:
+            return LOCAL_DIM
+        size = getattr(model, "embedding_size", None)
+        return int(size) if size else LOCAL_DIM
+
+    def _fastembed_embed(self, text: str, model_name: Optional[str] = None, kind: str = "passage") -> List[float]:
+        name = model_name or FASTEMBED_MODEL_NAME
+        model = self._get_fastembed(name)
         if model is None:
             return self._local_fallback_embed(text)
-        vec = list(model.embed([text]))[0]
+        if self._uses_e5_prefixes(name):
+            if kind == "query":
+                vec = list(model.query_embed([text]))[0]
+            else:
+                vec = list(model.passage_embed([text]))[0]
+        else:
+            vec = list(model.embed([text]))[0]
         return self._normalize(np.array(vec, dtype=np.float32)).tolist()
 
     def resolve_backend(self, prefer_local: bool = False) -> str:
@@ -85,24 +111,28 @@ class EmbeddingService:
         vec = llm_client.embed(text, model=self.model_name)
         return self._normalize(np.array(vec, dtype=np.float32)).tolist()
 
-    def embed_with_backend(self, text: str, backend: str) -> List[float]:
+    def embed_with_backend(self, text: str, backend: str, kind: str = "passage") -> List[float]:
         """
         Embeds with an explicit backend. Raises if the API backend fails, so callers
-        never silently mix vector spaces.
+        never silently mix vector spaces. `kind` is "query" or "passage" for e5 models.
         """
         clean_text = text.strip()
+        if backend == FASTEMBED_BACKEND or backend.startswith("fastembed:"):
+            model_name = self._model_name_from_backend(backend)
+            if not clean_text:
+                return [0.0] * self._fastembed_dim(model_name)
+            return self._fastembed_embed(clean_text, model_name=model_name, kind=kind)
         if not clean_text:
             return [0.0] * LOCAL_DIM
-
-        if backend == FASTEMBED_BACKEND or backend.startswith("fastembed:"):
-            return self._fastembed_embed(clean_text)
         if backend == HASH_BACKEND or backend.startswith("local-hash"):
             return self._local_fallback_embed(clean_text)
         if backend.startswith("api:"):
             return self._embed_api(clean_text)
 
         # Default to FastEmbed
-        return self._fastembed_embed(clean_text)
+        if not clean_text:
+            return [0.0] * self._fastembed_dim()
+        return self._fastembed_embed(clean_text, kind=kind)
 
     def embed_text(self, text: str) -> List[float]:
         """
@@ -145,7 +175,8 @@ class EmbeddingService:
                 log.info("API embedding unavailable (%s). Switching the whole batch to FastEmbed.", e)
                 self._api_unavailable = True
 
-        return [self._fastembed_embed(text) if text else [0.0] * LOCAL_DIM for text in cleaned]
+        empty = [0.0] * self._fastembed_dim()
+        return [self._fastembed_embed(text) if text else empty for text in cleaned]
 
     def _local_fallback_embed(self, text: str, dim: int = LOCAL_DIM) -> List[float]:
         """

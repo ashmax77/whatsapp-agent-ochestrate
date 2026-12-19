@@ -118,7 +118,7 @@ def ingest_kb(
     folder_counts: Dict[str, int] = defaultdict(int)
     try:
         for chunk in chunks:
-            vec = embedding_service.embed_with_backend(chunk.text, backend)
+            vec = embedding_service.embed_with_backend(chunk.text, backend, kind="passage")
             documents.append({"id": chunk.id, "text": chunk.text, "meta": chunk.meta, "vector": vec})
             folder_counts[chunk.meta.get("folder", "root")] += 1
     except Exception as e:

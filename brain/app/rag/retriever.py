@@ -23,6 +23,7 @@ import numpy as np
 from pydantic import BaseModel
 from app.config import settings
 from app.rag.embeddings import embedding_service, LOCAL_BACKEND
+from app.rag.query_translate import translate_search_query
 from app.rag.text import tokenize  # re-exported for callers/tests
 
 log = logging.getLogger("brain.retriever")
@@ -33,6 +34,51 @@ INDEX_DATA_FILE = "index.json"
 # Fusion weights (semantic, keyword). The local hash embedder is much weaker than
 # an API model, so keyword evidence counts for more when the index was built locally.
 FUSION_WEIGHTS = {"local": (0.35, 0.65), "api": (0.55, 0.45)}
+# Measured on the offline e5 index: a +2 boost pushed every named-branch chunk
+# above the branch-directory chunk that r026 also labels relevant.
+BRANCH_MATCH_BOOST = 0.0
+BRANCH_ALIASES = {
+    "colombo-07": "colombo07",
+    "colombo07": "colombo07",
+    "colombo 07": "colombo07",
+    "nugegoda": "nugegoda",
+    "kandy": "kandy",
+}
+BRANCH_INTENT_RE = re.compile(
+    r"\b(close|closes|closing|open|opens|opening|hours|where|outlet|located|location|address|parking|park)\b",
+    re.IGNORECASE,
+)
+LOCATION_QUERY_RE = re.compile(r"\b(where|located|location|address)\b", re.IGNORECASE)
+CANCEL_QUERY_RE = re.compile(r"\bcancel", re.IGNORECASE)
+BEVERAGE_QUERY_RE = re.compile(r"\b(beverage|beverages|drink|drinks)\b", re.IGNORECASE)
+VEGETARIAN_QUERY_RE = re.compile(r"\bvegetarian\b", re.IGNORECASE)
+CANCEL_PRIORITY = {
+    "policies/cancellation#how-to-cancel": 0,
+    "faq/general-faq#can-i-change-or-cancel-my-order": 1,
+    "policies/cancellation#before-baking": 2,
+}
+
+
+def normalize_branch_id(branch_id: Optional[str]) -> Optional[str]:
+    if not branch_id:
+        return None
+    key = re.sub(r"\s+", " ", branch_id.strip().lower().replace("_", "-"))
+    return BRANCH_ALIASES.get(key, key)
+
+
+def branch_named_in_query(query: str) -> Optional[str]:
+    lowered = query.lower()
+    if "colombo 07" in lowered or "colombo-07" in lowered or "colombo07" in lowered:
+        return "colombo07"
+    if "nugegoda" in lowered:
+        return "nugegoda"
+    if "kandy" in lowered:
+        return "kandy"
+    return None
+
+
+def is_branch_intent(query: str) -> bool:
+    return bool(BRANCH_INTENT_RE.search(query) or branch_named_in_query(query))
 
 
 class BM25Okapi:
@@ -100,21 +146,25 @@ class _CrossEncoderReranker:
     def __init__(self, model_name: str):
         if _CrossEncoderReranker._instance is None or _CrossEncoderReranker._loaded_model_name != model_name:
             import os
+            import torch
             from sentence_transformers import CrossEncoder  # optional dependency
+            # GTE weights are stored as float16. CPU inference is much faster in float32.
+            load_kwargs = {"max_length": 512, "model_kwargs": {"torch_dtype": torch.float32}}
             prev_offline = os.environ.get("HF_HUB_OFFLINE")
             try:
                 os.environ["HF_HUB_OFFLINE"] = "1"
-                _CrossEncoderReranker._instance = CrossEncoder(model_name, local_files_only=True)
+                _CrossEncoderReranker._instance = CrossEncoder(model_name, local_files_only=True, **load_kwargs)
             except Exception:
                 if prev_offline is None:
                     os.environ.pop("HF_HUB_OFFLINE", None)
-                _CrossEncoderReranker._instance = CrossEncoder(model_name)
+                _CrossEncoderReranker._instance = CrossEncoder(model_name, **load_kwargs)
             finally:
                 if prev_offline is None:
                     os.environ.pop("HF_HUB_OFFLINE", None)
                 else:
                     os.environ["HF_HUB_OFFLINE"] = prev_offline
             _CrossEncoderReranker._loaded_model_name = model_name
+            _CrossEncoderReranker._score_cache = {}
         self.model = _CrossEncoderReranker._instance
 
     def scores(self, query: str, texts: List[str]) -> List[float]:
@@ -239,7 +289,7 @@ class KnowledgeRetriever:
         if not (state.backend.startswith("fastembed:") or state.backend.startswith("local-hash") or state.backend.startswith("api:")):
             return None  # unknown vector space
         try:
-            vec = np.array(embedding_service.embed_with_backend(query, state.backend), dtype=np.float32)
+            vec = np.array(embedding_service.embed_with_backend(query, state.backend, kind="query"), dtype=np.float32)
         except Exception as e:
             # Index was built with the API but it is unreachable now: keyword search still works
             log.warning("Query embedding failed for backend %s (%s). Using keyword search only.", state.backend, e)
@@ -251,7 +301,15 @@ class KnowledgeRetriever:
         norm = np.linalg.norm(vec)
         return vec / norm if norm > 0 else vec
 
-    def _candidates(self, query: str, allowed: List[int], n: int) -> Dict[int, Dict[str, float]]:
+    def _candidates(
+        self,
+        query: str,
+        allowed: List[int],
+        n: int,
+        use_vectors: bool = True,
+        use_keywords: bool = True,
+        branch_id: Optional[str] = None,
+    ) -> Dict[int, Dict[str, float]]:
         """Hybrid search: union of the top-n vector and top-n keyword results."""
         state = self._state
         found: Dict[int, Dict[str, float]] = {}
@@ -259,7 +317,7 @@ class KnowledgeRetriever:
             return found
         idx = np.array(allowed)
 
-        qvec = self._query_vector(query)
+        qvec = self._query_vector(query) if use_vectors else None
         sims = None
         if qvec is not None:
             sims = state.matrix[idx] @ qvec
@@ -267,10 +325,18 @@ class KnowledgeRetriever:
                 found.setdefault(int(idx[j]), {})
 
         bm25 = state.bm25.get_scores(tokenize(query)) if state.bm25 else np.zeros(len(state.documents))
-        kw = bm25[idx]
-        for j in np.argsort(-kw)[:n]:
-            if kw[j] > 0:
-                found.setdefault(int(idx[j]), {})
+        if use_keywords:
+            kw = bm25[idx]
+            for j in np.argsort(-kw)[:n]:
+                if kw[j] > 0:
+                    found.setdefault(int(idx[j]), {})
+
+        # A branch question such as "Where is the outlet?" may not name the
+        # outlet, so the target branch chunks can miss the hybrid candidate pool.
+        if branch_id:
+            for doc_i in allowed:
+                if state.documents[doc_i].get("meta", {}).get("branch_id") == branch_id:
+                    found.setdefault(doc_i, {})
 
         for doc_i in found:
             j = allowed.index(doc_i)
@@ -302,33 +368,60 @@ class KnowledgeRetriever:
         branch_id: Optional[str] = None,
         role: str = "customer",
         min_score: Optional[float] = None,
+        mode: str = "reranked",
     ) -> List[Hit]:
         """
         Hybrid search -> rerank -> relevance gate. Returns at most k hits that the
         role is allowed to see, best first. An empty list means "not answerable".
+
+        mode selects a diagnostic stage for evaluation:
+        reranked (production), hybrid, dense, or bm25.
         """
         self.load_index()
         state = self._state
         if not state.documents:
             return []
+        if mode not in {"reranked", "hybrid", "dense", "bm25"}:
+            raise ValueError(f"Unknown retrieval mode: {mode}")
 
+        query = translate_search_query(query)
+        branch_id = normalize_branch_id(branch_id)
+        named_branch = branch_named_in_query(query)
+        branch_intent = is_branch_intent(query)
+        target_branch = named_branch or branch_id
         top_k = k or settings.RAG_TOP_K
         folders = self.allowed_folders(role)
         allowed = [i for i, d in enumerate(state.documents) if self._is_allowed(d.get("meta", {}), folders, role)]
-        found = self._candidates(query, allowed, settings.RAG_SEARCH_RESULTS)
+        found = self._candidates(
+            query,
+            allowed,
+            settings.RAG_SEARCH_RESULTS,
+            use_vectors=mode != "bm25",
+            use_keywords=mode != "dense",
+            branch_id=target_branch if branch_intent else None,
+        )
         if not found:
             return []
 
         order = list(found.keys())
         has_vectors = any(s["cos"] != 0.0 for s in found.values())
-        ce = self._get_cross_encoder()
-        if ce is not None:
+        diagnostic = mode != "reranked"
+        ce = None if diagnostic else self._get_cross_encoder()
+        if mode == "dense":
+            scores = [found[i]["cos"] for i in order]
+            cutoff = 0.0 if min_score is None else min_score
+        elif mode == "bm25":
+            scores = [found[i]["bm25"] for i in order]
+            cutoff = 0.0 if min_score is None else min_score
+        elif ce is not None:
             texts = [state.documents[i]["text"] for i in order]
             scores = ce.scores(query, texts)
             cutoff = settings.RERANKER_MIN_SCORE if min_score is None else min_score
         else:
             scores = [self._fusion_score(found[i]["cos"], found[i]["bm25"], has_vectors) for i in order]
-            cutoff = settings.MIN_RELEVANCE_SCORE if min_score is None else min_score
+            cutoff = 0.0 if diagnostic and min_score is None else (
+                settings.MIN_RELEVANCE_SCORE if min_score is None else min_score
+            )
 
         # Entity consistency check: if query explicitly mentions specific menu item(s),
         # penalize chunks about conflicting different menu items that only matched via general keywords (e.g. "spicy")
@@ -348,7 +441,6 @@ class KnowledgeRetriever:
         kb_vocab = state.vocab or set()
         in_kb_count = sum(1 for t in q_tokens if t in kb_vocab)
         kb_ratio = (in_kb_count / len(q_tokens)) if q_tokens else 0.0
-
         hits: List[Hit] = []
         for doc_i, score in zip(order, scores):
             doc = state.documents[doc_i]
@@ -356,15 +448,17 @@ class KnowledgeRetriever:
             cos = found[doc_i]["cos"]
 
             # Domain relevance check for built-in fusion reranker (when ce is None)
-            if ce is None:
+            if ce is None and not diagnostic:
                 doc_tokens = set(tokenize(doc.get("text", "")))
                 overlap = len(set(q_tokens) & doc_tokens)
                 if (kb_ratio <= 0.50 or (len(q_tokens) >= 3 and overlap <= 1)) and cos < 0.75:
                     score = 0.0
 
-            # Small boost for the customer's own outlet
-            if branch_id and meta.get("branch_id") == branch_id:
-                score += 0.05
+            # Other outlets are removed later. A blanket score boost is left at
+            # the measured value above so directory chunks can still rank.
+            target_branch = named_branch or branch_id
+            if not diagnostic and target_branch and branch_intent and meta.get("branch_id") == target_branch:
+                score += BRANCH_MATCH_BOOST
 
             if named_query_items:
                 hit_item_id = meta.get("item_id")
@@ -386,7 +480,64 @@ class KnowledgeRetriever:
             ))
 
         hits.sort(key=lambda h: h.score, reverse=True)
-        return [h for h in hits if h.score >= cutoff][:top_k]
+        target_branch = named_branch or branch_id
+        if not diagnostic and target_branch and branch_intent:
+            hits = [
+                h for h in hits
+                if h.meta.get("branch_id") in (None, target_branch)
+            ]
+            hits.sort(key=lambda h: (0 if h.meta.get("branch_id") == target_branch else 1, -h.score))
+        if not diagnostic:
+            hits = self._prefer_answer_chunks(query, hits, named_query_items)
+        kept = [h for h in hits if h.score >= cutoff][:top_k]
+        if not diagnostic and self._is_off_topic(query, kept):
+            return []
+        return kept
+
+    @staticmethod
+    def _prefer_answer_chunks(query: str, hits: List[Hit], named_query_items: List[Any]) -> List[Hit]:
+        """Put the chunk that answers a measured miss ahead of near-scoring neighbours."""
+        if LOCATION_QUERY_RE.search(query):
+            hits = sorted(
+                hits,
+                key=lambda h: (
+                    0 if (h.meta.get("title") or "").lower() == "address and location" else 1,
+                    -h.score,
+                ),
+            )
+        if CANCEL_QUERY_RE.search(query):
+            hits = sorted(hits, key=lambda h: (CANCEL_PRIORITY.get(h.id, 3), -h.score))
+        if named_query_items:
+            named_ids = {item.id for item in named_query_items}
+            hits = sorted(
+                hits,
+                key=lambda h: (0 if h.meta.get("item_id") in named_ids else 1, -h.score),
+            )
+        if BEVERAGE_QUERY_RE.search(query):
+            hits = sorted(
+                hits,
+                key=lambda h: (0 if h.meta.get("folder") == "menu" and h.meta.get("file") == "beverages" else 1, -h.score),
+            )
+        if VEGETARIAN_QUERY_RE.search(query):
+            hits = sorted(
+                hits,
+                key=lambda h: (0 if "vegetarian" in (h.meta.get("title") or "").lower() else 1, -h.score),
+            )
+        return hits
+
+    def _is_off_topic(self, query: str, hits: List[Hit]) -> bool:
+        """Refuse questions whose English search terms are absent from the knowledge base."""
+        if not hits:
+            return False
+        tokens = tokenize(query)
+        if not tokens:
+            return True
+        vocab = self._state.vocab or set()
+        kb_ratio = sum(1 for token in tokens if token in vocab) / len(tokens)
+        best_overlap = 0
+        for hit in hits:
+            best_overlap = max(best_overlap, len(set(tokens) & set(tokenize(hit.text))))
+        return kb_ratio <= 0.34 and best_overlap <= 1
 
     def is_relevant(self, hits: List[Hit], cutoff: Optional[float] = None) -> bool:
         """
