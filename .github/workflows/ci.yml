@@ -33,6 +33,10 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgresql://pizza_hut:pizza_hut@localhost:5432/pizza_hut
+      GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+      EMBEDDING_MODEL: gemini-embedding-2
+      RERANKER_MODEL: Alibaba-NLP/gte-multilingual-reranker-base
+      RERANKER_MIN_SCORE: "0.35"
     defaults:
       run:
         working-directory: brain
@@ -54,25 +58,49 @@ jobs:
 
       - name: Pre-cache local FastEmbed model
         run: |
-          python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5')"
+          python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='intfloat/multilingual-e5-large')"
+
+      - name: Pre-cache GTE reranker
+        run: |
+          python -c "import torch; from sentence_transformers import CrossEncoder; CrossEncoder('Alibaba-NLP/gte-multilingual-reranker-base', max_length=512, model_kwargs={'torch_dtype': torch.float32})"
 
       - name: 1. Validate Knowledge Base Consistency
         run: python -m app.rag.validate_kb
 
-      - name: Build Local Knowledge Base Index
-        run: python -m app.rag.ingest --local
+      - name: Require Gemini key for the live retrieval benchmark
+        run: |
+          if [ -z "$GEMINI_KEY" ]; then
+            echo "GEMINI_KEY secret is required for the live Gemini retrieval benchmark"
+            exit 1
+          fi
+
+      - name: Build Live Gemini Knowledge Base Index
+        run: python -m app.rag.ingest
+
+      - name: Verify Live Gemini Index
+        run: |
+          python -c "import json; from pathlib import Path; info=json.loads(Path('data/chroma/index_info.json').read_text()); backend=info.get('embedding_backend','');
+          raise SystemExit(0 if backend=='api:gemini-embedding-2' else f'expected api:gemini-embedding-2, got {backend}')"
 
       - name: 2. Run Unit & Integration Tests
         env:
           HF_HUB_OFFLINE: "1"
         run: python -m unittest discover -s tests -v
 
-      - name: 3. Run All Evaluation Suites
+      - name: 3. Run Live Gemini Retrieval Gate
+        run: python -m eval.run --suite retrieval
+
+      - name: 4. Run Remaining Offline Evaluation Suites
         env:
           HF_HUB_OFFLINE: "1"
-        run: python -m eval.run --suite all --offline
+        run: |
+          python -m eval.run --suite tools --offline
+          python -m eval.run --suite conversation --offline
+          python -m eval.run --suite judge --offline
+          python -m eval.run --suite safety --offline
+          python -m eval.run --suite voice --offline
 
-      - name: 4. Verify Privacy Data Retention Logic
+      - name: 5. Verify Privacy Data Retention Logic
         run: python -m app.db.retention --dry-run
 
       - name: Upload Evaluation Reports

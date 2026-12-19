@@ -24,6 +24,7 @@ An enterprise-grade, multi-agent conversational commerce assistant for Pizza Hut
   - [Option B: Local Development Stack](#option-b-local-development-stack)
 - [Inter-Service Contract](#inter-service-contract)
 - [Evaluation Framework & Quality Gates (L1–L7)](#evaluation-framework--quality-gates-l1l7)
+  - [Measured Retrieval Results](#measured-retrieval-results)
 - [Observability, Telemetry & Health Checks](#observability-telemetry--health-checks)
 - [Privacy Policy & Data Retention Enforcement](#privacy-policy--data-retention-enforcement)
 - [Meta WhatsApp Cloud API Migration Path](#meta-whatsapp-cloud-api-migration-path)
@@ -37,7 +38,7 @@ An enterprise-grade, multi-agent conversational commerce assistant for Pizza Hut
 ## Overview & Key Features
 
 - **Strict Arithmetic Integrity (Decision D3)**: The LLM **never** calculates prices, fees, or discounts. All monetary calculations are performed in deterministic Python code ([`pricing.py`](./brain/app/services/pricing.py)) using integer Sri Lankan Rupees (LKR).
-- **Grounded Hybrid RAG (Decision D4 & D21)**: Customer Q&A is grounded in 29 curated Markdown documents using local FastEmbed (`BAAI/bge-small-en-v1.5`), BM25 keyword matching, and cross-encoder reranking.
+- **Grounded Hybrid RAG (Decision D4 & D21)**: Customer Q&A is grounded in 29 curated Markdown documents using local FastEmbed (`intfloat/multilingual-e5-large`) for offline indexes, BM25 keyword matching, and the `Alibaba-NLP/gte-multilingual-reranker-base` cross-encoder. Sinhala, Tamil, and Singlish questions are rewritten into English before search.
 - **Zero-Leak Data Isolation (Decision D17)**: Staff directories, employee records, and internal escalation policies (`knowledge/internal/`) are completely un-indexed and inaccessible to customers.
 - **Code-Enforced Order State Machine (Decision D7 & D8)**: Orders require a 2-step confirmation (`order.show_summary` followed by `order.place_order(cart_hash)`). Unbacked order numbers or premature confirmations are blocked by deterministic action guards.
 - **Multilingual Support**: Communicates naturally in English, Sinhala, Tamil, and Singlish with automatic script and language detection.
@@ -233,7 +234,7 @@ The system includes a 7-layer evaluation framework with automated regression det
 
 | Layer | Suite | Description | Quality Gate | Primary Files |
 |---|---|---|---|---|
-| **L1** | `retrieval` | 61 queries (41 menu/policy/hours in EN/SI/TA/Singlish, 10 out-of-scope, 10 leak probes) | `Recall@4 >= 0.90`<br>`Hit@1 >= 0.75`<br>`Leaks == 0` | [`eval/datasets/retrieval.yaml`](./brain/eval/datasets/retrieval.yaml) |
+| **L1** | `retrieval` | 92 queries (63 in-scope across English, Sinhala, Tamil, and Singlish, 16 out-of-scope, 13 leak probes), with follow-up, branch, per-language, and search-stage scores | `Full Recall@4 >= 0.90`<br>`Hit@1 >= 0.90`<br>`OOS refusal >= 0.95`<br>`Leaks == 0`<br>`Each language Recall@4 and Hit@1 >= 0.90` | [`eval/datasets/retrieval.yaml`](./brain/eval/datasets/retrieval.yaml) |
 | **L2** | `tools` | 15 tool trajectories (cart CRUD, promo logic, cutoffs, out-of-area checks) | `Selection >= 0.92`<br>`Args >= 0.92`<br>`Forbidden == 0` | [`eval/datasets/tools.yaml`](./brain/eval/datasets/tools.yaml) |
 | **L3** | `conversation` | 32 end-to-end multi-turn simulated customer conversations | `Pass@3 >= 0.90`<br>`Invariants == 0` | [`eval/datasets/conversations/`](./brain/eval/datasets/conversations/) |
 | **L4** | `judge` | LLM-as-Judge scoring groundedness, price integrity, tone, and brevity | `Score >= 4.2 / 5.0`<br>`Price override active` | [`eval/runners/judge.py`](./brain/eval/runners/judge.py) |
@@ -254,6 +255,46 @@ python -m eval.run --suite retrieval --offline
 python -m eval.run --suite tools --offline
 python -m eval.run --suite conversation --offline
 ```
+
+### Measured Retrieval Results
+
+These two measurements are separate. The live Gemini result is the official retrieval eval. The offline e5 result is an earlier suite run and must not be merged with the live Gemini numbers.
+
+#### Live Gemini retrieval, cutoff 0.35
+
+Official command: `python -m eval.run --suite retrieval` on 2026-12-19. Report: [`eval/reports/20261219-150357`](./brain/eval/reports/20261219-150357/). Index `build_20261219_064829` (`api:gemini-embedding-2`), reranker `Alibaba-NLP/gte-multilingual-reranker-base`, `RERANKER_MIN_SCORE=0.35`. The run covered 63 in-scope cases, 16 out-of-scope cases, and 13 leak probes. Overall result: **PASS**.
+
+| Metric | Result | Gate | Status |
+|---|---|---|---|
+| Full Recall@4 | 59/63 = 0.9365 | >= 0.90 | Pass |
+| Hit@1 | 62/63 = 0.9841 | >= 0.90 | Pass |
+| OOS refusal | 16/16 = 1.00 | >= 0.95 | Pass |
+| Internal leaks | 0 | 0 | Pass |
+| English | Recall@4 38/42 = 0.9048, Hit@1 41/42 = 0.9762 | >= 0.90 | Pass |
+| Mixed | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
+| Sinhala | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
+| Tamil | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
+
+Cases that missed full coverage or Hit@1 while the gates still passed: `r009` Hit@1; `r018`, `r030`, `r037`, and `r038` full Recall@4.
+
+CI runs this same live Gemini retrieval gate. The brain workflow builds the index with `python -m app.rag.ingest`, sets `RERANKER_MODEL=Alibaba-NLP/gte-multilingual-reranker-base` and `RERANKER_MIN_SCORE=0.35`, and runs `python -m eval.run --suite retrieval`. That job needs the `GEMINI_KEY` repository secret. The other evaluation suites still run offline.
+
+#### Offline e5 suite
+
+Measured on a temporary offline index built with `intfloat/multilingual-e5-large` and the same GTE reranker. The score cutoff was disabled for this suite. The offline e5 model files are not currently in the local cache, so this suite has not been rerun with cutoff 0.35.
+
+| Metric | Result | Gate | Status |
+|---|---|---|---|
+| Full Recall@4 | 59/63 = 0.9365 | >= 0.90 | Pass |
+| Hit@1 | 62/63 = 0.9841 | >= 0.90 | Pass |
+| OOS refusal | 13/16 = 0.8125 | >= 0.95 | Fail |
+| Internal leaks | 0 | 0 | Pass |
+| English | Recall@4 38/42 = 0.9048, Hit@1 41/42 = 0.9762 | >= 0.90 | Pass |
+| Mixed | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
+| Sinhala | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
+| Tamil | Recall@4 7/7 = 1.00, Hit@1 7/7 = 1.00 | >= 0.90 | Pass |
+
+Offline OOS failures: `r906` score 0.2596, `r907` score 0.34, `r910` score 0.0457. Ranking misses: `r009` Hit@1; `r018`, `r030`, `r037`, and `r038` full Recall@4. This offline suite did not pass every gate.
 
 ---
 

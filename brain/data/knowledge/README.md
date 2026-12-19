@@ -109,13 +109,13 @@ python -m app.rag.validate_kb
 ```
 
 ### 2. Build or Rebuild the Vector Index
-Performs atomic blue/green vector indexing using FastEmbed (`BAAI/bge-small-en-v1.5`):
+Performs atomic blue/green vector indexing using FastEmbed (`intfloat/multilingual-e5-large`) for local builds. The live index can still use the API embedding model:
 ```bash
 python -m app.rag.ingest --local
 ```
 
 ### 3. Run Offline Retrieval Evaluation
-Verifies Recall@4 (>= 0.90), Hit@1 (>= 0.75), and confirms zero internal leakage across 61 evaluation probes:
+Verifies full Recall@4 (>= 0.90), Hit@1 (>= 0.90), per-language scores, and zero internal leakage across 92 evaluation probes:
 ```bash
 python -m eval.run --suite retrieval --offline
 ```
