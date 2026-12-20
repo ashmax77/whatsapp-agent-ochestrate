@@ -139,28 +139,29 @@ The overall run failed the latency gates: p50 `19617.71` ms `> 4000`, p95 `30220
 
 The harness command is `python -m eval.load_test --concurrency 20`. No committed result file exists, so this README publishes no load-test latency number.
 
-### Prometheus observability, 20 Dec 2026
+### Prometheus observability, 21 Dec 2026
 
-The brain was started locally with `uvicorn app.main:app --host localhost --port 8000`. `GET /health` returned `{"status":"ok"}`. The live scrape below is from `GET /metrics` and `GET /metrics?format=json` at 23:53 local time.
+The brain was started locally with `uvicorn app.main:app --host localhost --port 8000`. `GET /health` returned `{"status":"ok"}`. The live scrape below is from `GET /metrics` and `GET /metrics?format=json` at 00:16 local time, after direct `POST /message` traffic on that same process.
 
 | Metric | Live value |
 |---|---|
-| `pizza_uptime_seconds` | `106.4` |
-| `pizza_requests_total` | no series yet |
-| `pizza_messages_total` | no series yet |
-| `pizza_latency_seconds` p50 / p95 / p99 / avg | `0.0` / `0.0` / `0.0` / `0.0` |
-| Latency sample count | `0` |
+| `pizza_uptime_seconds` | `1485.9` |
+| `pizza_requests_total` | `/message` `200`: `7`; `/message` `500`: `1` |
+| `pizza_messages_total` | `text`: `8` |
+| `pizza_latency_seconds` p50 / p95 / p99 / avg | `37.169` / `225.988` / `225.988` / `50.437` |
+| Latency sample count | `8` |
 | `pizza_tool_calls_total` | no series yet |
-| `pizza_handoffs_total` | no series yet |
+| `pizza_tool_errors_total` | no series yet |
+| `pizza_handoffs_total` | `severe_allergy`: `1` |
 | `pizza_orders_placed_total` | no series yet |
 
 JSON snapshot:
 
 ```json
-{"uptime_seconds":106.5,"requests_total":{},"message_types_total":{},"latency":{"p50":0.0,"p95":0.0,"p99":0.0,"avg":0.0,"count":0},"tool_calls_total":{},"tool_errors_total":{},"handoffs_total":{},"orders_placed_total":{}}
+{"uptime_seconds":1485.9,"requests_total":{"/message:200":7,"/message:500":1},"message_types_total":{"text":8},"latency":{"p50":37.169,"p95":225.988,"p99":225.988,"avg":50.437,"count":8},"tool_calls_total":{},"tool_errors_total":{},"handoffs_total":{"severe_allergy":1},"orders_placed_total":{}}
 ```
 
-This process had not handled a `/message` turn yet, so request, tool, handoff, and order counters were still empty. Prometheus on port `9090` was not running during this scrape. Compose is configured to start it and scrape `brain:8000/metrics` every 15 seconds.
+The first text turn answered a vegetarian-menu question. A later severe-allergy turn recorded the handoff. One order turn returned HTTP 500. Later order turns returned HTTP 200 after Gemini free-tier chat quota was exhausted, so the brain fell back to a retrieval answer and did not call cart tools. Tool and order counters therefore stayed empty. These latency values are live request durations from this process. They are not the unpublished L7 text-turn gate. Prometheus on port `9090` was not running during this scrape. Compose is configured to start it and scrape `brain:8000/metrics` every 15 seconds.
 
 ## Limits
 
@@ -171,7 +172,7 @@ This process had not handled a `/message` turn yet, so request, tool, handoff, a
 - The 17 Dec retrieval numbers are not the 19 Dec live Gemini gate.
 - Load-test numbers are unpublished.
 - Live faithfulness, task success, and text-turn latency on bot replies are unpublished.
-- The 20 Dec Prometheus scrape was taken before any `/message` traffic, and the Prometheus server itself was not running.
+- The 21 Dec Prometheus scrape includes live `/message` traffic for requests, text messages, latency, and one allergy handoff. Tool and order counters were still empty, and the Prometheus server itself was not running.
 
 ## Future modifications
 
