@@ -144,6 +144,55 @@ class TestLLMClientGeminiCredentials(unittest.TestCase):
         self.assertEqual(embed_kwargs["model"], "gemini-embedding-2")
         self.assertEqual(vector, [0.1, 0.2, 0.3])
 
+    def test_embed_retries_after_a_per_minute_quota_error(self):
+        fake_openai = MagicMock()
+        fake_openai.embeddings.create.side_effect = [
+            RuntimeError(
+                "Error code: 429 - Quota exceeded for metric: "
+                "generativelanguage.googleapis.com/embed_content_free_tier_requests, "
+                "limit: 100. Please retry in 0.01s."
+            ),
+            SimpleNamespace(data=[SimpleNamespace(embedding=[0.4, 0.5])]),
+        ]
+
+        with patch.object(type(settings), "refresh_from_env", return_value=None), patch.object(
+            settings, "OPENAI_API_KEY", ""
+        ), patch.object(settings, "CODECRAFT_KEY", ""), patch.object(
+            settings, "GEMINI_KEY", "test-gemini-key"
+        ), patch.object(
+            settings, "EMBEDDING_MODEL", "gemini-embedding-2"
+        ), patch("openai.OpenAI", return_value=fake_openai), patch(
+            "app.llm.client.time.sleep"
+        ) as sleep:
+            vector = self.client.embed("nugegoda hours")
+
+        self.assertEqual(fake_openai.embeddings.create.call_count, 2)
+        sleep.assert_called()
+        self.assertEqual(vector, [0.4, 0.5])
+
+    def test_embed_does_not_wait_out_a_daily_quota_error(self):
+        fake_openai = MagicMock()
+        fake_openai.embeddings.create.side_effect = RuntimeError(
+            "Error code: 429 - Quota exceeded for metric: "
+            "generativelanguage.googleapis.com/embed_content_free_tier_requests, "
+            "limit: 1000, model: gemini-embedding-2. "
+            "Embed content requests per day limit exceeded. Please retry in 36000s."
+        )
+
+        with patch.object(type(settings), "refresh_from_env", return_value=None), patch.object(
+            settings, "OPENAI_API_KEY", ""
+        ), patch.object(settings, "CODECRAFT_KEY", ""), patch.object(
+            settings, "GEMINI_KEY", "test-gemini-key"
+        ), patch("openai.OpenAI", return_value=fake_openai), patch(
+            "app.llm.client.time.sleep"
+        ) as sleep:
+            with self.assertRaises(RuntimeError):
+                self.client.embed("nugegoda hours")
+
+        self.assertEqual(fake_openai.embeddings.create.call_count, 1)
+        sleep.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
+

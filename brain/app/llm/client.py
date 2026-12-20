@@ -1,6 +1,8 @@
 import os
+import re
 import time
 import logging
+from collections import deque
 from typing import List, Dict, Any, Optional, Tuple
 from pydantic import BaseModel
 from app.config import settings
@@ -12,6 +14,13 @@ GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/opena
 # gateway aborts the WhatsApp turn at 90s, so a second 60s primary wait arrives too late.
 LLM_TIMEOUT_SECONDS = 25.0
 LLM_MAX_RETRIES = 0
+# Gemini Embedding 2 returns one vector per request in this client, and the free
+# tier allows 100 embed requests per minute. Stay under that ceiling and retry
+# short per-minute 429s. Daily quota waits are too long for CI or a live turn.
+EMBED_MAX_PER_MINUTE = 80
+EMBED_MAX_RETRIES = 4
+EMBED_MAX_RETRY_WAIT_SECONDS = 120.0
+_RETRY_IN_RE = re.compile(r"Please retry in ([0-9]*\.?[0-9]+)s", re.IGNORECASE)
 
 
 class LLMUsage(BaseModel):
@@ -37,6 +46,7 @@ class LLMClient:
     def __init__(self):
         self._openai_client = None
         self._client_key: Optional[Tuple[str, str]] = None
+        self._embed_times: deque[float] = deque()
 
     def _resolve_credentials(self) -> Tuple[str, str]:
         """
@@ -202,14 +212,58 @@ class LLMClient:
                 )
             raise
 
+    def _wait_for_embed_slot(self) -> None:
+        now = time.monotonic()
+        while self._embed_times and now - self._embed_times[0] >= 60.0:
+            self._embed_times.popleft()
+        if len(self._embed_times) < EMBED_MAX_PER_MINUTE:
+            return
+        sleep_for = 60.0 - (now - self._embed_times[0]) + 0.05
+        if sleep_for > 0:
+            log.warning("Embedding rate limit window is full; sleeping %.1fs", sleep_for)
+            time.sleep(sleep_for)
+        now = time.monotonic()
+        while self._embed_times and now - self._embed_times[0] >= 60.0:
+            self._embed_times.popleft()
+
+    def _embed_retry_wait(self, exc: Exception) -> Optional[float]:
+        message = str(exc)
+        if "429" not in message and "RESOURCE_EXHAUSTED" not in message:
+            return None
+        if "per day" in message.lower():
+            return None
+        match = _RETRY_IN_RE.search(message)
+        wait = float(match.group(1)) if match else 60.0
+        if wait > EMBED_MAX_RETRY_WAIT_SECONDS:
+            return None
+        return max(wait, 0.0)
+
     def embed(self, text: str, model: Optional[str] = None) -> List[float]:
         """
         Generates text embedding vector.
         """
         chosen_model = model or settings.EMBEDDING_MODEL
         client = self._get_openai_client()
-        resp = client.embeddings.create(input=[text], model=chosen_model)
-        return resp.data[0].embedding
+        last_error: Optional[Exception] = None
+        for attempt in range(EMBED_MAX_RETRIES + 1):
+            self._wait_for_embed_slot()
+            try:
+                resp = client.embeddings.create(input=[text], model=chosen_model)
+                self._embed_times.append(time.monotonic())
+                return resp.data[0].embedding
+            except Exception as exc:
+                self._embed_times.append(time.monotonic())
+                last_error = exc
+                wait = self._embed_retry_wait(exc)
+                if wait is None or attempt >= EMBED_MAX_RETRIES:
+                    raise
+                log.warning(
+                    "Embedding request hit a short quota limit (%s). Retrying in %.1fs.",
+                    exc,
+                    wait,
+                )
+                time.sleep(wait)
+        raise last_error or RuntimeError("Embedding request failed")
 
 
 llm_client = LLMClient()
