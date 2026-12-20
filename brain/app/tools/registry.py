@@ -4,6 +4,7 @@ and OpenAI/Anthropic-compatible JSON schema export.
 """
 from typing import Any, Callable, Dict, List, Literal, Optional, Type
 from pydantic import BaseModel, Field, ValidationError
+from app.services.metrics import metrics
 from app.state.session import Session
 from app.tools.kb_tools import kb_ask, kb_search, menu_get_item, menu_list_items
 from app.tools.branch_tools import branch_list
@@ -176,15 +177,17 @@ class ToolRegistry:
         normalized_name = name.replace("__", ".")
         spec = self._tools.get(normalized_name)
         if not spec:
-            return {
+            result = {
                 "ok": False,
                 "error": "UNKNOWN_TOOL",
                 "message": f"Tool '{name}' is not registered.",
             }
+            metrics.record_tool_call(normalized_name, False)
+            return result
 
         if spec.allowed_stages and session.stage not in spec.allowed_stages:
             if normalized_name == "order.place_order":
-                return {
+                result = {
                     "ok": False,
                     "error": "SUMMARY_REQUIRED",
                     "message": (
@@ -192,20 +195,24 @@ class ToolRegistry:
                         "Run 'order.show_summary' and wait for customer confirmation first."
                     ),
                 }
-            return {
-                "ok": False,
-                "error": "INVALID_STAGE",
-                "message": (
-                    f"Tool '{normalized_name}' is not allowed in stage '{session.stage}' "
-                    f"(allowed: {', '.join(spec.allowed_stages)})."
-                ),
-            }
+            else:
+                result = {
+                    "ok": False,
+                    "error": "INVALID_STAGE",
+                    "message": (
+                        f"Tool '{normalized_name}' is not allowed in stage '{session.stage}' "
+                        f"(allowed: {', '.join(spec.allowed_stages)})."
+                    ),
+                }
+            metrics.record_tool_call(normalized_name, False)
+            return result
 
         raw_args = args or {}
         try:
             validated = spec.schema_cls(**raw_args)
         except ValidationError as e:
             first_msg = e.errors()[0].get("msg", str(e)) if e.errors() else str(e)
+            metrics.record_tool_call(normalized_name, False)
             return {
                 "ok": False,
                 "error": "INVALID_ARGS",
@@ -214,9 +221,16 @@ class ToolRegistry:
 
         call_kwargs = validated.model_dump()
         call_kwargs.update(extra_deps)
-        if spec.requires_session:
-            return spec.handler(session=session, **call_kwargs)
-        return spec.handler(**call_kwargs)
+        try:
+            if spec.requires_session:
+                result = spec.handler(session=session, **call_kwargs)
+            else:
+                result = spec.handler(**call_kwargs)
+        except Exception:
+            metrics.record_tool_call(normalized_name, False)
+            raise
+        metrics.record_tool_call(normalized_name, bool(isinstance(result, dict) and result.get("ok")))
+        return result
 
     def _register_defaults(self) -> None:
         # Knowledge & menu read-only tools (allowed in any stage except handoff)

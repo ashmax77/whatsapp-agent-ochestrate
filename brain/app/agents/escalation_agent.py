@@ -15,6 +15,7 @@ from app.db.order_repo import OrderRepo, order_repo
 from app.llm.client import llm_client
 from app.services import clock
 from app.services.branch_repo import BranchRepo, branch_repo
+from app.services.metrics import metrics
 from app.services.notifier import NotifierService, notifier
 from app.state.session import Session
 
@@ -224,6 +225,7 @@ class EscalationAgent:
             branch_id=session.branch_id,
             now_dt=current,
         )
+        metrics.record_handoff(category or reason)
 
         notified_jids = notify_svc.notify_handoff(
             session=session,

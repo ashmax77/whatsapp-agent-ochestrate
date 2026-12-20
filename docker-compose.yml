@@ -80,9 +80,27 @@ services:
     networks:
       - pizza_network
 
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: pizza_prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    depends_on:
+      - brain
+    networks:
+      - pizza_network
+
 volumes:
   postgres_data:
   redis_data:
+  prometheus_data:
 
 networks:
   pizza_network:

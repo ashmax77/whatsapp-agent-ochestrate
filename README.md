@@ -14,7 +14,7 @@ This repo is a production-shaped ordering system: a thin WhatsApp gateway, a Fas
 |---|---|
 | **Problem** | Customers order in English, Sinhala, Tamil, and Singlish. Prices, hours, promos, allergens, and staff data cannot be left to a language model. |
 | **Approach** | One orchestrator calls tools. Knowledge uses hybrid RAG. Cart, pricing, delivery, and promos stay in deterministic Python. Orders require a summary, a later confirmation, and a cart hash. |
-| **Stack** | Node.js gateway, Python FastAPI brain, Gemini models and embeddings, BM25 + vector search, GTE reranker, Postgres, optional Redis, Faster-Whisper. |
+| **Stack** | Node.js gateway, Python FastAPI brain, Gemini models and embeddings, BM25 + vector search, GTE reranker, Postgres, optional Redis, Faster-Whisper, Prometheus metrics. |
 | **Proof** | Live retrieval gate passed on 19 Dec 2026: Recall@4 `59/63 = 0.9365`, Hit@1 `62/63 = 0.9841`, out-of-scope refusal `16/16`, internal leaks `0`. Report: [`brain/eval/reports/20261219-150357/`](./brain/eval/reports/20261219-150357/). |
 | **Still open** | Live faithfulness, task success, and text-turn latency on real bot replies are unpublished. See [Future modifications](#future-modifications). |
 | **Try it** | Copy the env files, set `GEMINI_KEY`, then `docker compose up --build`. Details are in [Run it](#run-it). |
@@ -139,6 +139,29 @@ The overall run failed the latency gates: p50 `19617.71` ms `> 4000`, p95 `30220
 
 The harness command is `python -m eval.load_test --concurrency 20`. No committed result file exists, so this README publishes no load-test latency number.
 
+### Prometheus observability, 20 Dec 2026
+
+The brain was started locally with `uvicorn app.main:app --host localhost --port 8000`. `GET /health` returned `{"status":"ok"}`. The live scrape below is from `GET /metrics` and `GET /metrics?format=json` at 23:53 local time.
+
+| Metric | Live value |
+|---|---|
+| `pizza_uptime_seconds` | `106.4` |
+| `pizza_requests_total` | no series yet |
+| `pizza_messages_total` | no series yet |
+| `pizza_latency_seconds` p50 / p95 / p99 / avg | `0.0` / `0.0` / `0.0` / `0.0` |
+| Latency sample count | `0` |
+| `pizza_tool_calls_total` | no series yet |
+| `pizza_handoffs_total` | no series yet |
+| `pizza_orders_placed_total` | no series yet |
+
+JSON snapshot:
+
+```json
+{"uptime_seconds":106.5,"requests_total":{},"message_types_total":{},"latency":{"p50":0.0,"p95":0.0,"p99":0.0,"avg":0.0,"count":0},"tool_calls_total":{},"tool_errors_total":{},"handoffs_total":{},"orders_placed_total":{}}
+```
+
+This process had not handled a `/message` turn yet, so request, tool, handoff, and order counters were still empty. Prometheus on port `9090` was not running during this scrape. Compose is configured to start it and scrape `brain:8000/metrics` every 15 seconds.
+
 ## Limits
 
 - Sample identities, addresses, telephone numbers, staff rosters, and orders are fictional.
@@ -148,6 +171,7 @@ The harness command is `python -m eval.load_test --concurrency 20`. No committed
 - The 17 Dec retrieval numbers are not the 19 Dec live Gemini gate.
 - Load-test numbers are unpublished.
 - Live faithfulness, task success, and text-turn latency on bot replies are unpublished.
+- The 20 Dec Prometheus scrape was taken before any `/message` traffic, and the Prometheus server itself was not running.
 
 ## Future modifications
 
@@ -184,6 +208,7 @@ docker compose up --build
 - Gateway: `http://localhost:3000`
 - Gateway notification endpoint: `http://localhost:3001`
 - Prometheus metrics: `http://localhost:8000/metrics`
+- Prometheus UI, when Compose starts it: `http://localhost:9090`
 
 ### Local development
 
@@ -279,7 +304,7 @@ The live retrieval command is `python -m eval.run --suite retrieval`. Measured r
 
 ## Operations
 
-**Health and metrics.** `GET /metrics` exposes request counters, turn latency percentiles, tool counts, error rates, handoffs, and branch order distribution. `GET /health` is the liveness probe. `GET /health/ready` returns 200 only when Postgres is reachable, a chat model key and base URL are configured, and Redis responds when `REDIS_URL` is set. `GET /health/extended` adds session store status, speech-model readiness, and uptime. The gateway `GET /health` on port 3001 reports `whatsappConnected` and alerts if the WhatsApp connection stays down for more than 5 minutes.
+**Health and metrics.** `GET /metrics` exposes Prometheus text for uptime, request counts, message types, turn latency percentiles, tool calls, tool errors, handoffs, and orders by branch. `GET /metrics?format=json` returns the same snapshot as JSON. Compose starts Prometheus from [`deploy/prometheus.yml`](./deploy/prometheus.yml) and scrapes `brain:8000/metrics` every 15 seconds. `GET /health` is the liveness probe. `GET /health/ready` returns 200 only when Postgres is reachable, a chat model key and base URL are configured, and Redis responds when `REDIS_URL` is set. `GET /health/extended` adds session store status, speech-model readiness, and uptime. The gateway `GET /health` on port 3001 reports `whatsappConnected` and alerts if the WhatsApp connection stays down for more than 5 minutes.
 
 **Access control.** `INTERNAL_SECRET` must match in the brain and gateway. The development default is accepted only when `APP_ENV` is `development`, `local`, or `test`. `BLOCKED_USER_IDS` is checked before the orchestrator. A cart may contain at most `MAX_CART_LINES` lines, default 20.
 
@@ -295,6 +320,7 @@ brain/app/        FastAPI orchestrator, specialist agents, tools, RAG, voice, an
 brain/data/       menu.json, branches.json, promos.json, and the customer knowledge base
 brain/eval/       datasets, runners, isolation harness, and local reports
 docs/             decision record, runbook, and Cloud API migration notes
+deploy/           Prometheus scrape configuration
 ```
 
 **Make targets.**

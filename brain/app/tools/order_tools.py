@@ -5,6 +5,7 @@ from app.services.branch_repo import BranchRepo, branch_repo
 from app.services.promo_repo import PromoRepo, promo_repo
 from app.services import pricing
 from app.db.order_repo import OrderRepo, order_repo
+from app.services.metrics import metrics
 
 
 def order_set_fulfilment(
@@ -359,6 +360,7 @@ def order_place_order(
     session.last_order_no = persisted.order_no
     session.summary_hash = None
     session.summary_msg_no = None
+    metrics.record_order(branch.id)
 
     # Phase 7: Notify the order's branch staff exactly once (failures logged, never block order placement)
     try:

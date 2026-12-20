@@ -9,6 +9,10 @@ from collections import defaultdict
 from typing import Any, Dict, List
 
 
+def _prom_label(value: str) -> str:
+    return str(value).replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
 class MetricsCollector:
     def __init__(self):
         self.start_time = time.time()
@@ -81,7 +85,9 @@ class MetricsCollector:
         ]
         for key, count in self.requests_total.items():
             endpoint, status = key.split(":")
-            lines.append(f'pizza_requests_total{{endpoint="{endpoint}",status="{status}"}} {count}')
+            lines.append(
+                f'pizza_requests_total{{endpoint="{_prom_label(endpoint)}",status="{_prom_label(status)}"}} {count}'
+            )
 
         lines.extend([
             "",
@@ -89,7 +95,7 @@ class MetricsCollector:
             "# TYPE pizza_messages_total counter",
         ])
         for msg_type, count in self.message_types_total.items():
-            lines.append(f'pizza_messages_total{{type="{msg_type}"}} {count}')
+            lines.append(f'pizza_messages_total{{type="{_prom_label(msg_type)}"}} {count}')
 
         p = self.compute_percentiles()
         lines.extend([
@@ -106,9 +112,10 @@ class MetricsCollector:
         ])
         for tool_name, count in self.tool_calls_total.items():
             err_count = self.tool_errors_total.get(tool_name, 0)
-            lines.append(f'pizza_tool_calls_total{{tool="{tool_name}",status="ok"}} {count - err_count}')
+            safe_tool = _prom_label(tool_name)
+            lines.append(f'pizza_tool_calls_total{{tool="{safe_tool}",status="ok"}} {count - err_count}')
             if err_count > 0:
-                lines.append(f'pizza_tool_calls_total{{tool="{tool_name}",status="error"}} {err_count}')
+                lines.append(f'pizza_tool_calls_total{{tool="{safe_tool}",status="error"}} {err_count}')
 
         lines.extend([
             "",
@@ -116,7 +123,7 @@ class MetricsCollector:
             "# TYPE pizza_handoffs_total counter",
         ])
         for reason, count in self.handoffs_total.items():
-            lines.append(f'pizza_handoffs_total{{reason="{reason}"}} {count}')
+            lines.append(f'pizza_handoffs_total{{reason="{_prom_label(reason)}"}} {count}')
 
         lines.extend([
             "",
@@ -124,7 +131,7 @@ class MetricsCollector:
             "# TYPE pizza_orders_placed_total counter",
         ])
         for branch, count in self.orders_placed_total.items():
-            lines.append(f'pizza_orders_placed_total{{branch="{branch}"}} {count}')
+            lines.append(f'pizza_orders_placed_total{{branch="{_prom_label(branch)}"}} {count}')
 
         lines.append("")
         return "\n".join(lines)
