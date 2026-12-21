@@ -109,6 +109,12 @@ class TestRAGExam(unittest.TestCase):
             self.assertEqual(result["answer"], STANDARD_HANDOFF_MSG)
             self.assertEqual(result["sources"], [])
 
+    def test_cancel_how_to_chunk_includes_the_five_minute_window(self):
+        hits = self.agent.retriever.retrieve("How do I cancel my order?")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0].id, "policies/cancellation#how-to-cancel")
+        self.assertIn("5 minutes", hits[0].text)
+
 
 if __name__ == "__main__":
     unittest.main()

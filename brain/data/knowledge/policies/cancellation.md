@@ -14,4 +14,4 @@ Once preparation has started, orders cannot be cancelled. Please contact the out
 Orders already dispatched cannot be cancelled. If the customer refuses delivery without a valid reason, we may decline future cash-on-delivery orders from the same number.
 
 ## How to cancel
-Tell the WhatsApp assistant immediately, or call the outlet. The assistant will check whether cancellation is still possible and connect you to staff if needed.
+Tell the WhatsApp assistant immediately, or call the outlet. You can usually cancel within 5 minutes of confirmation, before the order goes into the oven. The assistant will check whether cancellation is still possible and connect you to staff if needed.
