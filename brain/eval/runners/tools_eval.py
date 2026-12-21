@@ -26,7 +26,7 @@ from app.agents.post_order_agent import post_order_agent
 from app.schemas import IncomingMessage
 from app.state.session import CartLine, Session, get_session_store
 from app.tools.registry import registry
-from eval.isolation import QUALITY_GATES, TelemetryCollector, eval_sandbox
+from eval.isolation import QUALITY_GATES, TelemetryCollector, eval_sandbox, use_offline_knowledge_index
 
 
 def _run_coro(coro):
@@ -126,6 +126,16 @@ def run_tools_eval(
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
     path = dataset_path or (BASE_DIR / "eval" / "datasets" / "tools.yaml")
     cases: List[Dict[str, Any]] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    with use_offline_knowledge_index(offline):
+        return _run_tools_eval_cases(cases, offline, repeats, telemetry)
+
+
+def _run_tools_eval_cases(
+    cases: List[Dict[str, Any]],
+    offline: bool,
+    repeats: int,
+    telemetry: Optional[TelemetryCollector],
+) -> Dict[str, Any]:
 
     effective_repeats = 1 if offline else max(1, repeats)
     total_runs = 0

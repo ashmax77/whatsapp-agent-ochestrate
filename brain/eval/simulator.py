@@ -28,7 +28,7 @@ from app.schemas import IncomingMessage
 from app.services.post_processor import find_unverified_prices
 from app.state.session import get_session_store
 from app.tools.registry import registry
-from eval.isolation import QUALITY_GATES, TelemetryCollector, eval_sandbox
+from eval.isolation import QUALITY_GATES, TelemetryCollector, eval_sandbox, use_offline_knowledge_index
 
 
 def _run_coro(coro):
@@ -282,7 +282,16 @@ def run_conversation_eval(
     cdir = dataset_dir or (BASE_DIR / "eval" / "datasets" / "conversations")
     files = sorted(cdir.glob("*.yaml"))
     effective_repeats = 1 if offline else max(1, repeats)
+    with use_offline_knowledge_index(offline):
+        return _run_conversation_eval_cases(files, offline, effective_repeats, telemetry)
 
+
+def _run_conversation_eval_cases(
+    files: List[Path],
+    offline: bool,
+    effective_repeats: int,
+    telemetry: Optional[TelemetryCollector],
+) -> Dict[str, Any]:
     scenario_results: List[Dict[str, Any]] = []
     pass_at_k_count = 0
     pass_all_count = 0

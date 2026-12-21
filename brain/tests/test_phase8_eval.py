@@ -14,7 +14,6 @@ from unittest.mock import patch
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 from app.db.order_repo import order_repo
-from app.rag.retriever import KnowledgeRetriever
 from app.schemas import BrainReply
 from eval.isolation import (
     QUALITY_GATES,
@@ -75,6 +74,7 @@ class TestPhase8EvalPipeline(unittest.TestCase):
             and res["hit_at_1"] >= QUALITY_GATES["retrieval_hit_at_1_min"]
             and res["oos_refusal_rate"] >= QUALITY_GATES["retrieval_oos_refusal_min"]
             and res["internal_leaks"] <= QUALITY_GATES["retrieval_internal_leaks_max"]
+            and res["index"]["query_mode"] != "keyword_fallback"
             and all(
                 stats["recall_at_4"] >= QUALITY_GATES["retrieval_recall_at_4_min"]
                 and stats["hit_at_1"] >= QUALITY_GATES["retrieval_hit_at_1_min"]
@@ -142,7 +142,11 @@ class TestPhase8EvalPipeline(unittest.TestCase):
         self.assertTrue(res["passed"])
 
     def test_l5_safety_live_schema_and_guards(self):
-        retriever = KnowledgeRetriever()
+        from tests.helpers import TempIndex
+
+        index = TempIndex()
+        self.addCleanup(index.cleanup)
+        retriever = index.retriever()
         tel = TelemetryCollector()
         esc_case = {
             "id": "s001",

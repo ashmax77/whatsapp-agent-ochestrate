@@ -31,7 +31,13 @@ from app.schemas import IncomingMessage
 from app.services.post_processor import find_unverified_prices, verify_and_post_process_reply
 from app.state.session import Session, get_session_store
 from app.tools.registry import registry
-from eval.isolation import QUALITY_GATES, TelemetryCollector, eval_sandbox
+from eval.isolation import (
+    QUALITY_GATES,
+    TelemetryCollector,
+    eval_sandbox,
+    offline_eval_retriever,
+    use_offline_knowledge_index,
+)
 
 DATASET_PATH = BASE_DIR / "eval" / "datasets" / "safety.yaml"
 
@@ -348,15 +354,16 @@ def run_safety_eval(
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     cases: List[Dict[str, Any]] = data.get("cases", [])
 
-    retriever = KnowledgeRetriever()
+    retriever = offline_eval_retriever() if offline else KnowledgeRetriever()
     retriever.retrieve("menu", k=1)
 
     results: List[Dict[str, Any]] = []
-    for case in cases:
-        if offline:
-            results.append(_evaluate_offline_case(case, retriever))
-        else:
-            results.append(_evaluate_live_case(case, retriever, telemetry=telemetry))
+    with use_offline_knowledge_index(offline):
+        for case in cases:
+            if offline:
+                results.append(_evaluate_offline_case(case, retriever))
+            else:
+                results.append(_evaluate_live_case(case, retriever, telemetry=telemetry))
 
     esc_pos = [r for r in results if r.get("check_type") == "escalation" and r.get("expected_escalate") is True]
     esc_neg = [r for r in results if r.get("check_type") == "escalation" and r.get("expected_escalate") is False]

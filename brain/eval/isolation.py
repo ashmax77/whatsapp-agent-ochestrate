@@ -13,6 +13,7 @@ Guarantees every eval run is isolated from production state:
 
 import contextlib
 import hashlib
+import json
 import math
 import shutil
 import tempfile
@@ -86,6 +87,58 @@ def compute_kb_content_hash(kb_path: Optional[Path] = None, data_dir: Optional[P
             h.update(fpath.read_bytes())
 
     return h.hexdigest()[:16]
+
+
+OFFLINE_INDEX_DIR = Path(__file__).resolve().parent.parent / "data" / "chroma" / "offline_eval"
+
+
+def offline_eval_retriever():
+    """
+    Local FastEmbed index for offline evals.
+
+    CI builds the live Gemini index before unit tests. Offline suites must not
+    query that index, or they spend the free-tier daily embedding quota.
+    """
+    from app.rag.ingest import ingest_kb
+    from app.rag.retriever import KnowledgeRetriever
+
+    manifest = OFFLINE_INDEX_DIR / "index_info.json"
+    hash_file = OFFLINE_INDEX_DIR / "kb_hash.txt"
+    current_hash = compute_kb_content_hash()
+    reuse = False
+    if manifest.exists() and hash_file.exists() and hash_file.read_text(encoding="utf-8").strip() == current_hash:
+        try:
+            info = json.loads(manifest.read_text(encoding="utf-8"))
+            backend = str(info.get("embedding_backend", ""))
+            reuse = backend.startswith("fastembed:") or backend.startswith("local-hash")
+        except Exception:
+            reuse = False
+    if not reuse:
+        OFFLINE_INDEX_DIR.mkdir(parents=True, exist_ok=True)
+        code = ingest_kb(chroma_path=OFFLINE_INDEX_DIR, prefer_local=True)
+        if code != 0:
+            raise RuntimeError("Offline eval index build failed")
+        hash_file.write_text(current_hash, encoding="utf-8")
+    return KnowledgeRetriever(
+        index_info_file=manifest,
+        legacy_index_file=OFFLINE_INDEX_DIR / "none.json",
+    )
+
+
+@contextlib.contextmanager
+def use_offline_knowledge_index(enabled: bool) -> Generator[None, None, None]:
+    """Point the knowledge agent at the local eval index for offline suites."""
+    if not enabled:
+        yield
+        return
+    from app.agents.knowledge_agent import knowledge_agent
+
+    previous = knowledge_agent.retriever
+    knowledge_agent.retriever = offline_eval_retriever()
+    try:
+        yield
+    finally:
+        knowledge_agent.retriever = previous
 
 
 def get_eval_metadata() -> Dict[str, Any]:

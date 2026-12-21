@@ -182,6 +182,7 @@ class KnowledgeRetriever:
         self.legacy_index_file = legacy_index_file or LEGACY_INDEX_FILE
         self._state = _IndexState()
         self._query_api_failed = False
+        self._query_vector_cache: Dict[Tuple[str, str, str], np.ndarray] = {}
         self._cross_encoder = None
         self._cross_encoder_checked = False
         self.load_index()
@@ -260,6 +261,7 @@ class KnowledgeRetriever:
             documents=documents, matrix=matrix, bm25=bm25, vocab=vocab,
         )
         self._query_api_failed = False
+        self._query_vector_cache.clear()
 
     # ------------------------------------------------------------------
     # Access control
@@ -288,6 +290,10 @@ class KnowledgeRetriever:
             return None
         if not (state.backend.startswith("fastembed:") or state.backend.startswith("local-hash") or state.backend.startswith("api:")):
             return None  # unknown vector space
+        cache_key = (state.index_path or "", state.backend, query)
+        cached = self._query_vector_cache.get(cache_key)
+        if cached is not None:
+            return cached.copy()
         try:
             vec = np.array(embedding_service.embed_with_backend(query, state.backend, kind="query"), dtype=np.float32)
         except Exception as e:
@@ -299,7 +305,9 @@ class KnowledgeRetriever:
             log.error("Query vector size %d does not match index size %d.", vec.shape[0], state.matrix.shape[1])
             return None
         norm = np.linalg.norm(vec)
-        return vec / norm if norm > 0 else vec
+        normalized = vec / norm if norm > 0 else vec
+        self._query_vector_cache[cache_key] = normalized
+        return normalized.copy()
 
     def _candidates(
         self,

@@ -73,6 +73,26 @@ class TestRAGRetrieval(unittest.TestCase):
         self.assertLessEqual(len(hits), 3)
         self.assertEqual([h.score for h in hits], sorted([h.score for h in hits], reverse=True))
 
+    def test_repeated_query_reuses_one_embedding(self):
+        calls = []
+        original = embedding_service.embed_with_backend
+
+        def counted(text, backend, kind="passage"):
+            calls.append((text, backend, kind))
+            return original(text, backend, kind=kind)
+
+        query = "What time does the Nugegoda outlet close?"
+        with patch.object(embedding_service, "embed_with_backend", side_effect=counted):
+            first = self.retriever.retrieve(query, mode="dense")
+            second = self.retriever.retrieve(query, mode="hybrid")
+            third = self.retriever.retrieve(query, mode="reranked")
+
+        self.assertTrue(first)
+        self.assertTrue(second)
+        self.assertTrue(third)
+        query_calls = [call for call in calls if call[2] == "query"]
+        self.assertEqual(len(query_calls), 1)
+
 
 class TestRBAC(unittest.TestCase):
     """Search-time access control on an index that DOES contain an internal chunk."""

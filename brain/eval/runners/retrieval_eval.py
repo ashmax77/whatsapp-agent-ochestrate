@@ -314,15 +314,23 @@ def run_retrieval_eval(
             and stats["hit_at_1"] >= QUALITY_GATES["retrieval_hit_at_1_min"]
             for stats in per_language.values()
         )
+        identity = _index_identity(retriever)
+        live_query_ok = identity.get("query_mode") != "keyword_fallback"
+        if not live_query_ok:
+            failures.append({
+                "id": "query_embedding",
+                "type": "keyword_fallback",
+                "expected": "hybrid query embeddings for the live index",
+                "got": "keyword search only",
+            })
         gates_passed = (
             recall_at_4 >= QUALITY_GATES["retrieval_recall_at_4_min"]
             and hit_at_1 >= QUALITY_GATES["retrieval_hit_at_1_min"]
             and oos_refusal_rate >= QUALITY_GATES["retrieval_oos_refusal_min"]
             and internal_leaks <= QUALITY_GATES["retrieval_internal_leaks_max"]
             and language_gates_passed
+            and live_query_ok
         )
-
-        identity = _index_identity(retriever)
         return {
             "suite": "retrieval",
             "total_cases": len(cases),
