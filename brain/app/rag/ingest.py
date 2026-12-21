@@ -1,8 +1,9 @@
 """
 Knowledge base ingestion with zero-downtime blue/green builds (1Ingestion.ipynb, sections 7-9).
 
-    python -m app.rag.ingest            # build a new index and switch to it
-    python -m app.rag.ingest --local    # force the offline local embedding backend
+    python -m app.rag.ingest                       # build a new index and switch to it
+    python -m app.rag.ingest --local               # force the offline local embedding backend
+    python -m app.rag.ingest --reuse-if-current    # keep the live index when the KB fingerprint matches
 
 Flow:
   1. Load + clean + chunk the customer KB (internal/ is never loaded).
@@ -18,6 +19,7 @@ import sys
 import csv
 import json
 import shutil
+import hashlib
 import logging
 from collections import defaultdict
 from datetime import datetime
@@ -32,6 +34,7 @@ log = logging.getLogger("ingest")
 
 INDEX_DATA_FILE = "index.json"
 MENU_SUMMARY_FILE = "menu_summary.csv"
+INDEX_BUILD_VERSION = "1"
 
 
 class IngestError(RuntimeError):
@@ -61,6 +64,69 @@ def prune_builds(chroma_path: Path, keep: int, live_build: Optional[str] = None)
     return removed
 
 
+def kb_build_fingerprint(loader: KBLoader, backend: str) -> str:
+    """Hash of the customer KB, structured data, chunk settings, and embedding backend."""
+    digest = hashlib.sha256()
+    digest.update(INDEX_BUILD_VERSION.encode("utf-8"))
+    digest.update(backend.encode("utf-8"))
+    digest.update(
+        f"{settings.CHUNK_SIZE}:{settings.CHUNK_OVERLAP}:{settings.MIN_CHUNK_SIZE}:{settings.MAX_CHUNK_CHARS}".encode("utf-8")
+    )
+
+    root = loader.kb_path
+    if root.exists():
+        for md in sorted(root.rglob("*.md")):
+            rel = md.relative_to(root)
+            if any(ex in rel.parts[:-1] for ex in loader.exclude_dirs):
+                continue
+            if md.name in loader.exclude_files:
+                continue
+            digest.update(str(rel).replace("\\", "/").encode("utf-8"))
+            digest.update(md.read_bytes())
+
+    data_files = [settings.MENU_FILE_PATH, settings.BRANCHES_FILE_PATH, settings.PROMOS_FILE_PATH]
+    if loader.branches_path not in data_files:
+        data_files.append(loader.branches_path)
+    for path in data_files:
+        if path.exists():
+            digest.update(path.name.encode("utf-8"))
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def _backend_matches_request(backend: str, prefer_local: bool) -> bool:
+    if prefer_local:
+        return backend.startswith("fastembed:") or backend.startswith("local-hash")
+    if embedding_service.api_available():
+        return backend == embedding_service.api_backend
+    return backend.startswith("fastembed:") or backend.startswith("local-hash")
+
+
+def live_index_is_current(
+    chroma_path: Path,
+    loader: KBLoader,
+    prefer_local: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Return the live manifest when it already matches this KB and backend."""
+    manifest_path = chroma_path / settings.INDEX_INFO_FILE.name
+    if not manifest_path.exists():
+        return None
+    try:
+        info = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    backend = str(info.get("embedding_backend") or "")
+    index_name = str(info.get("index_path") or "")
+    if not backend or not index_name or not _backend_matches_request(backend, prefer_local):
+        return None
+    data_file = chroma_path / index_name / INDEX_DATA_FILE
+    if not data_file.exists():
+        return None
+    if info.get("kb_hash") != kb_build_fingerprint(loader, backend):
+        return None
+    return info
+
+
 def _unique_build_folder(chroma_path: Path) -> Path:
     base = datetime.now().strftime("build_%Y%m%d_%H%M%S")
     folder = chroma_path / base
@@ -77,11 +143,13 @@ def ingest_kb(
     loader: Optional[KBLoader] = None,
     prefer_local: bool = False,
     builds_to_keep: Optional[int] = None,
+    reuse_if_current: bool = False,
 ) -> int:
     """
     Builds a new customer index and switches the manifest to it.
     Returns 0 on success, 1 on failure (the previous build stays live on failure).
     `rebuild` is kept for CLI compatibility; every run is a fresh blue/green build.
+    `reuse_if_current` keeps the live build when its fingerprint still matches.
     """
     chroma_path = chroma_path or settings.CHROMA_PATH
     loader = loader or kb_loader
@@ -110,6 +178,17 @@ def ingest_kb(
 
     sizes = [len(c.text) for c in chunks]
     log.info("Pre-flight OK: %d chunks, smallest %d chars, largest %d chars", len(chunks), min(sizes), max(sizes))
+
+    if reuse_if_current:
+        current = live_index_is_current(chroma_path, loader, prefer_local=prefer_local)
+        if current is not None:
+            log.info(
+                "Reusing live index %s (%s, kb_hash %s). Skipping embedding.",
+                current.get("index_path"),
+                current.get("embedding_backend"),
+                current.get("kb_hash"),
+            )
+            return 0
 
     # 3. Embed with a single backend
     backend = embedding_service.resolve_backend(prefer_local=prefer_local)
@@ -159,6 +238,7 @@ def ingest_kb(
         "embedding_model": settings.EMBEDDING_MODEL if backend != LOCAL_BACKEND else LOCAL_BACKEND,
         "embedding_dim": dims.pop(),
         "chunk_count": len(saved),
+        "kb_hash": kb_build_fingerprint(loader, backend),
         "built_at": datetime.now().isoformat(timespec="seconds"),
     }
     _write_json_atomic(manifest_path, index_info)
@@ -178,5 +258,9 @@ def ingest_kb(
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    exit_code = ingest_kb(rebuild=True, prefer_local="--local" in sys.argv)
+    exit_code = ingest_kb(
+        rebuild=True,
+        prefer_local="--local" in sys.argv,
+        reuse_if_current="--reuse-if-current" in sys.argv,
+    )
     sys.exit(exit_code)

@@ -74,13 +74,29 @@ jobs:
             exit 1
           fi
 
+      - name: Restore cached live Gemini index
+        id: restore-gemini-index
+        uses: actions/cache/restore@v4
+        with:
+          path: brain/data/chroma
+          key: live-gemini-index-v1-${{ hashFiles('brain/data/knowledge/**', 'brain/data/menu.json', 'brain/data/branches.json', 'brain/data/promos.json', 'brain/app/rag/*.py') }}-${{ env.EMBEDDING_MODEL }}-${{ github.sha }}
+          restore-keys: |
+            live-gemini-index-v1-${{ hashFiles('brain/data/knowledge/**', 'brain/data/menu.json', 'brain/data/branches.json', 'brain/data/promos.json', 'brain/app/rag/*.py') }}-${{ env.EMBEDDING_MODEL }}-
+
       - name: Build Live Gemini Knowledge Base Index
-        run: python -m app.rag.ingest
+        run: python -m app.rag.ingest --reuse-if-current
 
       - name: Verify Live Gemini Index
         run: |
           python -c "import json; from pathlib import Path; info=json.loads(Path('data/chroma/index_info.json').read_text()); backend=info.get('embedding_backend','');
           raise SystemExit(0 if backend=='api:gemini-embedding-2' else f'expected api:gemini-embedding-2, got {backend}')"
+
+      - name: Cache live Gemini index
+        if: success() && steps.restore-gemini-index.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: brain/data/chroma
+          key: live-gemini-index-v1-${{ hashFiles('brain/data/knowledge/**', 'brain/data/menu.json', 'brain/data/branches.json', 'brain/data/promos.json', 'brain/app/rag/*.py') }}-${{ env.EMBEDDING_MODEL }}-${{ github.sha }}
 
       - name: 2. Run Unit & Integration Tests
         env:

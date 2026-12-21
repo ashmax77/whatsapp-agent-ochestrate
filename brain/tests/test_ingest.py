@@ -84,6 +84,45 @@ class TestBlueGreenIngest(unittest.TestCase):
         self.assertEqual((self.chroma / "index_info.json").read_text(encoding="utf-8"), before)
         self.assertEqual(len(list(self.chroma.glob("build_*"))), 1)
 
+    def test_reuse_skips_embedding_when_the_live_index_matches(self):
+        self.assertEqual(self._build(), 0)
+        before = json.loads((self.chroma / "index_info.json").read_text(encoding="utf-8"))
+
+        with mock.patch("app.rag.ingest.embedding_service.embed_with_backend") as embed, mock.patch(
+            "app.rag.ingest.embedding_service.resolve_backend"
+        ) as resolve:
+            self.assertEqual(self._build(reuse_if_current=True), 0)
+
+        embed.assert_not_called()
+        resolve.assert_not_called()
+        after = json.loads((self.chroma / "index_info.json").read_text(encoding="utf-8"))
+        self.assertEqual(after["index_path"], before["index_path"])
+        self.assertEqual(after["kb_hash"], before["kb_hash"])
+
+    def test_reuse_rebuilds_when_the_stored_fingerprint_is_stale(self):
+        self.assertEqual(self._build(), 0)
+        manifest_path = self.chroma / "index_info.json"
+        stale = json.loads(manifest_path.read_text(encoding="utf-8"))
+        stale["kb_hash"] = "stale-fingerprint"
+        manifest_path.write_text(json.dumps(stale), encoding="utf-8")
+
+        self.assertEqual(self._build(reuse_if_current=True), 0)
+        rebuilt = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertNotEqual(rebuilt["index_path"], stale["index_path"])
+        self.assertNotEqual(rebuilt["kb_hash"], "stale-fingerprint")
+
+    def test_reuse_rebuilds_when_the_live_backend_does_not_match(self):
+        self.assertEqual(self._build(), 0)
+        manifest_path = self.chroma / "index_info.json"
+        mismatched = json.loads(manifest_path.read_text(encoding="utf-8"))
+        mismatched["embedding_backend"] = "api:gemini-embedding-2"
+        manifest_path.write_text(json.dumps(mismatched), encoding="utf-8")
+
+        self.assertEqual(self._build(reuse_if_current=True), 0)
+        rebuilt = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertNotEqual(rebuilt["index_path"], mismatched["index_path"])
+        self.assertTrue(str(rebuilt["embedding_backend"]).startswith(("fastembed:", "local-hash")))
+
 
 if __name__ == "__main__":
     unittest.main()
